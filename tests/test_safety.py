@@ -1047,3 +1047,47 @@ class TestVanishedTorrentCleanup(PipelineCase):
 
         self.assertTrue(self.client.deleted,
                         "a live torrent should be removed through the API")
+
+
+class TestSpaceDoesNotBlockTheQueue(PipelineCase):
+    """One file too big for the remaining space must not stop the rest.
+
+    _next_pending returned the first pending file every time, so a file that
+    could not fit was handed back on every pass and nothing behind it ever
+    ran - including work that needed no space at all and would have freed
+    some.  Three seasons filled the card this way: the first unconvertible
+    episode held up six whose originals were waiting to be reclaimed.
+    """
+
+    overrides = {"processing": {"dry_run": "false", "delete_orphans": "true",
+                                "min_free_bytes": str(1 << 62)}}
+
+    def test_a_blocked_file_is_stood_down_and_the_queue_moves_on(self):
+        first = self.cfg.download_root / "Show.S01E01.WEB-DL.mkv"
+        second = self.cfg.download_root / "Show.S01E02.WEB-DL.mkv"
+        generate_video(first, seconds=1)
+        generate_video(second, seconds=1)
+        self.pipeline._discover()
+
+        job = self.pipeline._next_pending()
+        self.assertIsNotNone(job)
+        self.pipeline._process_file(*job)          # fails for want of space
+        blocked = job[1]
+
+        nxt = self.pipeline._next_pending()
+        self.assertIsNotNone(nxt, "the queue stopped at the blocked file")
+        self.assertNotEqual(nxt[1], blocked,
+                            "the same unprocessable file was handed back")
+
+    def test_it_is_still_pending_not_failed(self):
+        path = self.cfg.download_root / "Show.S01E03.WEB-DL.mkv"
+        generate_video(path, seconds=1)
+        self.pipeline._discover()
+        job = self.pipeline._next_pending()
+        self.pipeline._process_file(*job)
+
+        with self.pipeline.state.mutate() as data:
+            entry = data["groups"][job[0]]["files"][job[1]]
+        self.assertEqual(entry["status"], "pending",
+                         "waiting for room is not a failure")
+        self.assertGreater(entry.get("blocked_until") or 0, 0)

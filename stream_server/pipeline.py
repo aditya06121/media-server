@@ -422,14 +422,27 @@ class Pipeline(threading.Thread):
                 log.info("queued %s (%s)", Path(key).name, name)
 
     def _next_pending(self):
-        """The next (group_id, path) to work on, or None."""
+        """The next (group_id, path) to work on, or None.
+
+        A file held back for want of disk space is skipped rather than
+        returned over and over.  It used to be returned every time, so one
+        file too big for the remaining space stopped the queue dead - even
+        though further down it sat work that needed no space at all, and in
+        fact would have freed some.  That is how three seasons filled the
+        card: the first unconvertible episode blocked the six behind it whose
+        originals were waiting to be reclaimed.
+        """
+        now = time.time()
         with self.state.mutate() as data:
             for group_id, group in data["groups"].items():
                 if group.get("state") != GROUP_ACTIVE:
                     continue
                 for path, entry in group["files"].items():
-                    if entry.get("status") == FILE_PENDING:
-                        return group_id, path
+                    if entry.get("status") != FILE_PENDING:
+                        continue
+                    if (entry.get("blocked_until") or 0) > now:
+                        continue
+                    return group_id, path
         return None
 
     def _set_file(self, group_id, path, **fields):
@@ -555,10 +568,12 @@ class Pipeline(threading.Thread):
             reason = (f"not enough space: {media.human_bytes(available)} free, "
                       f"{media.human_bytes(required)} required")
             log.error("%s: %s", source.name, reason)
-            self._set_file(group_id, source_path, status=FILE_PENDING, reason=reason)
+            # Held back, not failed: it is waiting for room, which finishing
+            # something else may well provide.  Stand it down for a while so
+            # the rest of the queue can run - some of which needs no space.
+            self._set_file(group_id, source_path, status=FILE_PENDING,
+                           reason=reason, blocked_until=time.time() + 600)
             self.last_error = reason
-            # Back off so the log does not fill with the same line.
-            self._stop.wait(30)
             return
 
         # 4. Remux.
@@ -598,7 +613,8 @@ class Pipeline(threading.Thread):
         self._retire_superseded(out_vid, dest)
         self._set_file(group_id, source_path,
                        status=FILE_FLAGGED if flagged else FILE_DONE,
-                       output=str(dest), out_vid=out_vid, reason="")
+                       output=str(dest), out_vid=out_vid, reason="",
+                       blocked_until=0)
         self.lib.put(vid, status=STATUS_MAY_NOT_PLAY if flagged else STATUS_READY,
                      replaced_by=out_vid)
         self._record_done(source_path, dest)
