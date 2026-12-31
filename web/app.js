@@ -476,9 +476,13 @@
   /* ---------------- player ---------------- */
 
   function openPlayer(vid) {
-    var video = $('video');
     var section = $('player');
     var panel = $('panel');
+
+    /* Going straight from one episode to another keeps route.name === 'play',
+     * so render() does not close the old player.  Do it here or the previous
+     * video's tracks, timers and cues all leak into this one. */
+    if (state.player) { closePlayer(); }
 
     var player = {
       vid: vid,
@@ -487,7 +491,7 @@
       saveTimer: null,
       hideTimer: null,
       resumeAt: 0,
-      tracksLoaded: false,
+      trackEls: null,
       pendingDelay: null,
       subsData: null,
       subsPoll: null
@@ -500,6 +504,9 @@
     $('spinner').classList.remove('hidden');
 
     api('/api/title/' + vid).then(function (item) {
+      /* On a slow link this can land after the viewer has already moved to
+       * another episode; dropping it keeps the wrong video from starting. */
+      if (state.player !== player) { return null; }
       player.item = item;
       document.title = item.title || 'Playing';
       var heading = item.title || item.filename;
@@ -525,12 +532,14 @@
 
       return api('/api/progress');
     }).then(function (progress) {
+      if (!progress || state.player !== player) { return; }
       var saved = progress[vid];
       if (saved && saved.position > 30 && !saved.finished) {
         player.resumeAt = saved.position;
       }
       startPlayback(player);
     }).catch(function (err) {
+      if (state.player !== player) { return; }
       $('spinner').classList.add('hidden');
       toast('Could not open: ' + err.message, 5000);
     });
@@ -539,6 +548,7 @@
   }
 
   function startPlayback(player) {
+    if (state.player !== player) { return; }
     var video = $('video');
     video.src = '/video/' + player.vid + '?t=' + Date.now();
     video.playbackRate = SPEEDS[player.speedIndex];
@@ -592,10 +602,22 @@
       if (player.hideTimer) { clearTimeout(player.hideTimer); }
       if (player.subsPoll) { clearTimeout(player.subsPoll); }
     }
+    video.onloadedmetadata = null;
+    video.onerror = null;
+    video.ontimeupdate = null;
+    video.onplay = null;
+    video.onpause = null;
+    video.onwaiting = null;
+    video.onplaying = null;
+    video.onended = null;
+
     try { video.pause(); } catch (e) { /* ignore */ }
+    /* Silence any showing cues before the elements go, otherwise the last
+     * rendered caption can stay painted over the next video. */
+    hideAllTracks();
+    while (video.firstChild) { video.removeChild(video.firstChild); }
     video.removeAttribute('src');
     try { video.load(); } catch (e) { /* ignore */ }
-    while (video.firstChild) { video.removeChild(video.firstChild); }
     $('player').classList.add('hidden');
     $('player').setAttribute('aria-hidden', 'true');
     $('panel').classList.add('hidden');
@@ -768,9 +790,7 @@
       cls: 'ctl', 'data-nav': '', tabindex: '0', type: 'button', text: 'Off',
       on: {
         click: function () {
-          for (var i = 0; i < video.textTracks.length; i++) {
-            video.textTracks[i].mode = 'disabled';
-          }
+          hideAllTracks();
           panelClose();
           toast('Subtitles off');
         }
@@ -783,10 +803,7 @@
         text: trackLabel(track, index),
         on: {
           click: function () {
-            ensureTracks(data.tracks);
-            for (var i = 0; i < video.textTracks.length; i++) {
-              video.textTracks[i].mode = (i === index) ? 'showing' : 'disabled';
-            }
+            showTrack(track);
             panelClose();
             toast('Subtitles: ' + trackLabel(track, index));
           }
@@ -920,19 +937,52 @@
       .catch(function (err) { toast('Could not search: ' + err.message); });
   }
 
-  function ensureTracks(tracks) {
-    var player = state.player;
+  function hideAllTracks() {
     var video = $('video');
-    if (player.tracksLoaded) { return; }
-    tracks.forEach(function (track) {
-      video.appendChild(el('track', {
-        kind: 'subtitles',
-        label: track.label || 'Subtitles',
-        srclang: (track.language || 'en').slice(0, 2),
-        src: '/sub/' + player.vid + '/' + encodeURIComponent(track.id) + '.vtt'
-      }));
+    var list = video.textTracks;
+    if (!list) { return; }
+    for (var i = 0; i < list.length; i++) {
+      try { list[i].mode = 'disabled'; } catch (e) { /* ignore */ }
+    }
+  }
+
+  /* One <track> element per subtitle id, created once and reused.  Keyed by
+   * id rather than counted, so a subtitle downloaded mid-playback still gets
+   * an element, and so indices can never drift out of step with the list. */
+  function trackElementFor(track) {
+    var player = state.player;
+    if (!player) { return null; }
+    if (!player.trackEls) { player.trackEls = {}; }
+    if (player.trackEls[track.id]) { return player.trackEls[track.id]; }
+    var node = el('track', {
+      kind: 'subtitles',
+      label: track.label || 'Subtitles',
+      srclang: (track.language || 'en').slice(0, 2),
+      src: '/sub/' + player.vid + '/' + encodeURIComponent(track.id) + '.vtt'
     });
-    player.tracksLoaded = true;
+    $('video').appendChild(node);
+    player.trackEls[track.id] = node;
+    return node;
+  }
+
+  function showTrack(track) {
+    var player = state.player;
+    var node = trackElementFor(track);
+    if (!node) { return; }
+    hideAllTracks();
+    /* The TextTrack object is usually there as soon as the element is in the
+     * DOM, but not on every engine - retry briefly rather than silently
+     * failing to turn the subtitle on. */
+    var attempts = 0;
+    (function enable() {
+      if (!state.player || state.player !== player) { return; }
+      if (node.track) {
+        hideAllTracks();
+        node.track.mode = 'showing';
+        return;
+      }
+      if (attempts++ < 20) { setTimeout(enable, 100); }
+    }());
   }
 
   function openAudioPanel() {
