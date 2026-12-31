@@ -14,8 +14,8 @@ from stream_server import media
 from stream_server.library import (STATUS_MAY_NOT_PLAY, STATUS_PROCESSING,
                                    STATUS_READY, STATUS_SOURCE, Library)
 from stream_server.pipeline import (FILE_DONE, FILE_FAILED, FILE_FLAGGED,
-                                    FILE_PENDING, GROUP_CLEANED, GROUP_RETAINED,
-                                    Pipeline, safe_component)
+                                    FILE_PENDING, GROUP_ACTIVE, GROUP_CLEANED,
+                                    GROUP_RETAINED, Pipeline, safe_component)
 
 from .fixtures import HAVE_FFMPEG, FakeQbt, generate_video, torrent, write_config
 
@@ -539,3 +539,72 @@ class TestStaleProcessing(unittest.TestCase):
         self._record("f" * 12, "library", "h264")
         Pipeline(self.cfg, self.lib, FakeQbt())
         self.assertEqual(self.lib.get("f" * 12)["status"], STATUS_READY)
+
+
+class TestReconsideringRetainedGroups(unittest.TestCase):
+    """Reviewing is one-shot, which is wrong when the reason was a setting.
+
+    A group retained because dry run was on must be looked at again once dry
+    run is off, or turning it off leaves every already-converted original on
+    disk forever with no way back but deleting jobs.json by hand. A group
+    retained because something actually failed must stay retained.
+    """
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="ss-reopen-"))
+        self.cfg = write_config(self.root)
+        self.lib = Library(self.cfg, resolver=None)
+        self.pipeline = Pipeline(self.cfg, self.lib, FakeQbt())
+        self.pipeline._stop.set()
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _group(self, group_id, note):
+        with self.pipeline.state.mutate() as data:
+            data["groups"][group_id] = {
+                "id": group_id, "kind": "orphan", "name": group_id,
+                "hash": None, "files": {}, "state": GROUP_RETAINED, "note": note,
+            }
+
+    def _state(self, group_id):
+        return self.pipeline.state.snapshot()["groups"][group_id]["state"]
+
+    def test_a_dry_run_group_reopens_once_dry_run_is_off(self):
+        self._group("g1", "dry run")
+        self.cfg.dry_run = False
+        self.assertEqual(self.pipeline._reconsider_retained(), 1)
+        self.assertEqual(self._state("g1"), GROUP_ACTIVE)
+
+    def test_it_stays_retained_while_dry_run_is_still_on(self):
+        self._group("g1", "dry run")
+        self.cfg.dry_run = True
+        self.assertEqual(self.pipeline._reconsider_retained(), 0)
+        self.assertEqual(self._state("g1"), GROUP_RETAINED)
+
+    def test_an_orphan_group_reopens_once_orphan_deletion_is_on(self):
+        self._group("g2", "orphan retention")
+        self.cfg.dry_run = False
+        self.cfg.delete_orphans = True
+        self.pipeline._reconsider_retained()
+        self.assertEqual(self._state("g2"), GROUP_ACTIVE)
+
+    def test_a_failure_is_a_fact_about_the_files_and_stays_retained(self):
+        self._group("g3", "1 file(s) failed")
+        self._group("g4", "outputs missing at cleanup")
+        self._group("g5", "output among originals")
+        self.cfg.dry_run = False
+        self.cfg.delete_orphans = True
+        self.assertEqual(self.pipeline._reconsider_retained(), 0)
+        for group_id in ("g3", "g4", "g5"):
+            self.assertEqual(self._state(group_id), GROUP_RETAINED, group_id)
+
+    def test_a_cleaned_group_is_never_reopened(self):
+        with self.pipeline.state.mutate() as data:
+            data["groups"]["g6"] = {
+                "id": "g6", "kind": "orphan", "name": "g6", "hash": None,
+                "files": {}, "state": GROUP_CLEANED, "note": "dry run",
+            }
+        self.cfg.dry_run = False
+        self.pipeline._reconsider_retained()
+        self.assertEqual(self._state("g6"), GROUP_CLEANED)

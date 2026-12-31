@@ -14,11 +14,10 @@ Type=simple
 User=__USER__
 Group=__USER__
 WorkingDirectory=__INSTALL_DIR__
-# config.ini is not in the repository, so `git pull` cannot change a setting
-# already written there.  This applies any outstanding settings migration
-# first; it only ever rewrites a value that is still a shipped default, keeps
-# a copy of the previous file, and records what it did so it runs once.
-ExecStartPre=/usr/bin/python3 -m stream_server.migrate __INSTALL_DIR__/config.ini
+# Settings migrations are applied by the server itself at startup, not from
+# here: this unit is copied into /etc/systemd/system by install.sh, so a
+# `git pull` does not update it any more than it updates config.ini.  Putting
+# the step in the code is the only way a pull-and-restart ever runs it.
 ExecStart=/usr/bin/python3 -m stream_server --config __INSTALL_DIR__/config.ini
 Restart=always
 RestartSec=5

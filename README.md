@@ -200,6 +200,29 @@ because the file is edited line by line rather than through `configparser`
 written from the example, so a new install is never "migrated" away from
 settings it was only just given.
 
+When a migration changes `library_root`, it also **moves** what is already in
+the old folder into the new one. The server stops scanning the old location, so
+without the move the whole library would vanish from the screen while the files
+sat untouched on disk. A file's id comes from its path relative to its root, so
+a move that keeps that relative path keeps your watch positions too. Nothing is
+ever overwritten: a name already taken in the destination is reported and left
+where it is.
+
+### What a `git pull` can and cannot change
+
+| | Updated by `git pull` + restart |
+|---|---|
+| Code under `stream_server/`, `web/` | Yes |
+| `config.ini` settings | Yes, through a migration |
+| Files in `library_root` | Moved, if a migration moves the root |
+| The installed systemd unit | **No** — re-run `install.sh` |
+
+`systemd/stream-server.service` in the repository is a template. `install.sh`
+substitutes into it and copies the result to `/etc/systemd/system/`, so pulling
+a change to it does nothing until `install.sh` is run again. That is why
+migrations are applied by the server at startup and not from `ExecStartPre`:
+the unit is exactly as unreachable as `config.ini`.
+
 ```bash
 journalctl -u stream-server | grep '^settings:'
 ```
@@ -245,11 +268,15 @@ DRY RUN:   would remove torrent a1b2c3d4e5f6 with its files
 Check the files named are the ones you expect and that the matching MP4s exist,
 then set it back to `false` and restart.
 
-A group already marked `retained` — by a dry run, or by `delete_orphans`
-being off — is **not** retried when you change the setting. Reviewing is
-one-shot. To make it reconsider, stop the service, delete
-`~/.local/share/stream-server/jobs.json`, and start it again; the files are
-re-discovered and already-converted ones are recognised rather than redone.
+Reviewing a group is one-shot: once it is marked `retained` it is never looked
+at again. That is right when the reason is a fact about the files — a
+conversion failed, an output went missing — and those stay retained until you
+clear `jobs.json` by hand.
+
+It is wrong when the reason was only a setting, so a group retained by a dry
+run, or by `delete_orphans` being off, is **re-opened at startup** once that
+setting changes. Turning dry run off therefore does clean up the originals of
+everything already converted, which is what you would expect it to mean.
 
 ---
 

@@ -6,6 +6,7 @@ somebody's settings file acceptable: it only touches values still at a shipped
 default, and it runs once.
 """
 
+import pathlib
 import shutil
 import tempfile
 import unittest
@@ -191,3 +192,105 @@ class TestSectionHandling(MigrateCase):
         lines = ["[one]\n", "  value   =   a\n"]
         migrate.set_option(lines, "one", "value", "b")
         self.assertEqual(lines[1], "  value   =   b\n")
+
+
+class TestLibraryRelocation(unittest.TestCase):
+    """Moving an already-converted library when library_root changes.
+
+    Without this the server simply stops scanning the old folder, so every
+    converted file disappears from the screen while sitting untouched on disk.
+    """
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="ss-reloc-"))
+        self.old = self.root / "library"
+        self.new = self.root / "series"
+        (self.old / "Show" / "Season 01").mkdir(parents=True)
+        (self.old / "Show" / "Season 01" / "Show - S01E01.mp4").write_bytes(b"a")
+        (self.old / "Film (2020)").mkdir(parents=True)
+        (self.old / "Film (2020)" / "Film (2020).mp4").write_bytes(b"b")
+        self.new.mkdir(parents=True)
+        (self.new / "Some.Torrent.Folder").mkdir()
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_everything_is_moved_and_the_structure_is_kept(self):
+        migrate.relocate_library(self.old, self.new)
+        self.assertTrue((self.new / "Show" / "Season 01" / "Show - S01E01.mp4").is_file())
+        self.assertTrue((self.new / "Film (2020)" / "Film (2020).mp4").is_file())
+        self.assertFalse(self.old.exists(), "the emptied folder was left behind")
+
+    def test_the_relative_path_is_unchanged(self):
+        """Ids are derived from the path relative to the root, so a move that
+        keeps that relative path keeps watch positions too."""
+        before = (self.old / "Show" / "Season 01" / "Show - S01E01.mp4").relative_to(self.old)
+        migrate.relocate_library(self.old, self.new)
+        after = (self.new / "Show" / "Season 01" / "Show - S01E01.mp4").relative_to(self.new)
+        self.assertEqual(str(before), str(after))
+
+    def test_what_was_already_in_the_new_folder_is_untouched(self):
+        migrate.relocate_library(self.old, self.new)
+        self.assertTrue((self.new / "Some.Torrent.Folder").is_dir())
+
+    def test_nothing_is_ever_overwritten(self):
+        (self.new / "Show").mkdir()
+        (self.new / "Show" / "mine.mp4").write_bytes(b"keep")
+        notes = migrate.relocate_library(self.old, self.new)
+        self.assertTrue((self.old / "Show" / "Season 01" / "Show - S01E01.mp4").is_file(),
+                        "a colliding name was moved anyway")
+        self.assertEqual((self.new / "Show" / "mine.mp4").read_bytes(), b"keep")
+        self.assertTrue(any("already in" in note for note in notes), notes)
+        # The folder is not removed while it still holds the skipped item.
+        self.assertTrue(self.old.exists())
+
+    def test_the_same_folder_twice_does_nothing(self):
+        self.assertEqual(migrate.relocate_library(self.new, self.new), [])
+
+    def test_a_missing_old_folder_is_not_an_error(self):
+        self.assertEqual(migrate.relocate_library(self.root / "gone", self.new), [])
+
+    def test_an_empty_old_folder_produces_no_moves(self):
+        empty = self.root / "empty"
+        empty.mkdir()
+        self.assertEqual(migrate.relocate_library(empty, self.new), [])
+
+    def test_the_full_migration_moves_the_library(self):
+        """The settings change and the file move are wired together.
+
+        The real migration only fires on the old shipped path, so this stands
+        a migration up against the throwaway tree instead of rewriting the
+        test's folders to look like someone's home directory.
+        """
+        config = self.root / "config.ini"
+        config.write_text(OLD_CONFIG.replace(
+            "download_root = ~/media/series", f"download_root = {self.new}"
+        ).replace(
+            "library_root = ~/media/library", f"library_root = {self.old}"
+        ), encoding="utf-8")
+
+        original = migrate.MIGRATIONS
+        migrate.MIGRATIONS = [{
+            "id": "test-relocate",
+            "summary": "move the library",
+            "changes": [migrate.Change("paths", "library_root", str(self.old),
+                                       migrate.DOWNLOAD_ROOT)],
+        }]
+        try:
+            notes = migrate.migrate(config)
+        finally:
+            migrate.MIGRATIONS = original
+
+        self.assertTrue(any("moved" in note for note in notes), notes)
+        self.assertTrue((self.new / "Show" / "Season 01" / "Show - S01E01.mp4").is_file())
+        lines = config.read_text(encoding="utf-8").splitlines(keepends=True)
+        self.assertEqual(migrate.read_option(lines, "paths", "library_root"),
+                         str(self.new))
+
+    def test_the_settings_are_written_before_the_files_move(self):
+        """If a move is interrupted the files must be findable under the new
+        setting, not stranded under the old one."""
+        source = pathlib.Path(migrate.__file__).read_text(encoding="utf-8")
+        write_at = source.index("os.replace(temp, path)")
+        move_at = source.index("notes.extend(relocate_library(")
+        self.assertLess(write_at, move_at)

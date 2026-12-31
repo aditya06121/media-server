@@ -110,6 +110,62 @@ def record_applied(lines, ids):
     ])
 
 
+def relocate_library(old_root, new_root):
+    """Move an already-converted library into its new location.
+
+    Changing library_root changes where converted files are looked for.
+    Anything already produced sits in the old folder, which the server stops
+    scanning, so without this the entire library would disappear from the
+    screen while the files sat untouched on disk.
+
+    A file's id is derived from its path *relative to its root*, so moving
+    `<old>/Show/Season 01/x.mp4` to `<new>/Show/Season 01/x.mp4` leaves the id
+    unchanged - watch positions and resume points survive the move.
+
+    Nothing is ever overwritten: a name already taken in the new folder is
+    reported and left where it is.
+    """
+    old_root = Path(os.path.expanduser(str(old_root)))
+    new_root = Path(os.path.expanduser(str(new_root)))
+    notes = []
+    try:
+        if not old_root.is_dir() or old_root.resolve() == new_root.resolve():
+            return notes
+    except OSError:
+        return notes
+
+    try:
+        entries = sorted(old_root.iterdir())
+    except OSError as exc:
+        return [f"could not read {old_root}: {exc}"]
+    if not entries:
+        return notes
+
+    new_root.mkdir(parents=True, exist_ok=True)
+    moved = 0
+    for entry in entries:
+        target = new_root / entry.name
+        if target.exists():
+            notes.append(f"left {entry.name} in {old_root}: "
+                         f"something of that name is already in {new_root}")
+            continue
+        try:
+            shutil.move(str(entry), str(target))
+        except (OSError, shutil.Error) as exc:
+            notes.append(f"could not move {entry.name}: {exc}")
+            continue
+        moved += 1
+    if moved:
+        notes.append(f"moved {moved} item(s) from {old_root} into {new_root}")
+    try:
+        if not any(old_root.iterdir()):
+            old_root.rmdir()
+            notes.append(f"removed the now-empty {old_root}")
+    except OSError:
+        pass
+    return notes
+
+
 def migrate(path):
     """Apply any outstanding migrations to config.ini.  Returns what changed."""
     path = Path(path)
@@ -121,6 +177,7 @@ def migrate(path):
     done = applied_ids(lines)
     notes = []
     changed = False
+    pending_moves = []
 
     for migration in MIGRATIONS:
         if migration["id"] in done:
@@ -144,6 +201,8 @@ def migrate(path):
             if set_option(lines, change.section, change.key, want):
                 notes.append(f"{change.section}.{change.key}: {current} -> {want}")
                 changed = True
+                if change.section == "paths" and change.key == "library_root":
+                    pending_moves.append((current, want))
         done.append(migration["id"])
         changed = True
         notes.append(f"applied migration {migration['id']}: {migration['summary']}")
@@ -160,6 +219,11 @@ def migrate(path):
     temp = path.with_name("." + path.name + ".migrating")
     temp.write_text("".join(lines), encoding="utf-8")
     os.replace(temp, path)
+
+    # Only after the settings are safely written: if this is interrupted the
+    # files are findable under the new setting, not stranded under the old one.
+    for old_root, new_root in pending_moves:
+        notes.extend(relocate_library(old_root, new_root))
     return notes
 
 

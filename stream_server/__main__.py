@@ -9,6 +9,7 @@ import threading
 from pathlib import Path
 
 from . import log as logmod
+from . import migrate
 from .config import Config
 from .http_server import Context, Server
 from .library import Library
@@ -37,6 +38,15 @@ def parse_args(argv=None):
 def main(argv=None):
     args = parse_args(argv)
     logmod.setup(args.log_level)
+
+    # Settings migrations run here rather than from the systemd unit.  The
+    # installed unit is a copy install.sh made in /etc/systemd/system, so a
+    # `git pull` cannot change it either - only the code under version control
+    # is actually updated by pulling and restarting, so that is where this has
+    # to live for it to ever run.
+    for note in migrate.migrate(args.config):
+        log.warning("settings: %s", note)
+
     cfg = Config(args.config)
     if cfg.loaded_from:
         log.info("config: %s", cfg.loaded_from)

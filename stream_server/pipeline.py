@@ -134,6 +134,8 @@ class Pipeline(threading.Thread):
 
         # First pass: index whatever is already on disk.
         self._safe(self._rescan_library)
+        if self._safe(self._reconsider_retained):
+            self._safe(self._review_groups)
 
         while not self._stop.is_set():
             try:
@@ -541,6 +543,41 @@ class Pipeline(threading.Thread):
         return out_audio
 
     # -- group review and the only destructive step ----------------------------
+    def _reconsider_retained(self):
+        """Re-open groups held back only by a setting that has since changed.
+
+        Reviewing is one-shot: once a group is retained it is never looked at
+        again.  That is right for a reason that is a fact about the files - a
+        conversion failed, an output went missing - but wrong for one that is
+        only a setting, because turning dry run off would otherwise leave
+        every original already converted sitting there for good, with no way
+        back short of deleting jobs.json by hand.
+        """
+        reopen = set()
+        if not self.cfg.dry_run:
+            reopen.add("dry run")
+        if self.cfg.delete_orphans:
+            reopen.add("orphan retention")
+        if not reopen:
+            return 0
+
+        names = []
+        with self.state.mutate() as data:
+            for group_id, group in data["groups"].items():
+                if group.get("state") != GROUP_RETAINED:
+                    continue
+                if group.get("note") not in reopen:
+                    continue
+                group["state"] = GROUP_ACTIVE
+                group["note"] = ""
+                names.append(group.get("name") or group_id)
+        if names:
+            self.state.flush(force=True)
+            log.warning("reviewing %d group(s) again: they were only kept back "
+                        "by a setting that has since changed (%s)",
+                        len(names), ", ".join(sorted(names)[:4]))
+        return len(names)
+
     def _review_groups(self):
         with self.state.mutate() as data:
             group_ids = [
