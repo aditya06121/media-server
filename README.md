@@ -43,7 +43,10 @@ job runs at a time at the lowest CPU and IO priority, and video is sent with
 - **Continue watching** — position saved every five seconds, resumes where you
   left off, marked finished at 90%.
 - **Subtitles** — embedded text tracks and `.srt` files beside the video are
-  extracted to WebVTT; `subliminal` is used for English if it is installed.
+  extracted to WebVTT *on demand, in the request itself*, off the processing
+  queue, so opening the subtitle menu never waits behind a remux. The player
+  also warms the cache the moment it opens. Only a `subliminal` download, being
+  network-bound, finishes in the background with the menu refreshing itself.
 - **Audio delay** — ±2 s per title, built by copying the video stream and
   shifting only the audio. Your place in the episode is kept.
 - **Status per title** — processing, ready, may not play, failed.

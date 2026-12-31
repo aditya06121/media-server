@@ -488,7 +488,9 @@
       hideTimer: null,
       resumeAt: 0,
       tracksLoaded: false,
-      pendingDelay: null
+      pendingDelay: null,
+      subsData: null,
+      subsPoll: null
     };
     state.player = player;
 
@@ -514,6 +516,12 @@
       } else if (item.status === 'processing' || item.status === 'queued') {
         toast('Still processing - playback may fail.', 5000);
       }
+
+      /* Warm the subtitle cache while the video is still loading, so pressing
+       * Subtitles later is instant rather than starting the work then. */
+      api('/api/subs/' + vid).then(function (data) {
+        if (state.player === player) { player.subsData = data; }
+      }).catch(function () { /* the panel will try again on demand */ });
 
       return api('/api/progress');
     }).then(function (progress) {
@@ -582,6 +590,7 @@
       saveProgress(false);
       if (player.saveTimer) { clearInterval(player.saveTimer); }
       if (player.hideTimer) { clearTimeout(player.hideTimer); }
+      if (player.subsPoll) { clearTimeout(player.subsPoll); }
     }
     try { video.pause(); } catch (e) { /* ignore */ }
     video.removeAttribute('src');
@@ -694,71 +703,125 @@
 
   function openSubsPanel() {
     var player = state.player;
-    var video = $('video');
+    if (!player) { return; }
+
+    /* Show whatever is already known straight away, then refresh. */
+    if (player.subsData) {
+      renderSubsPanel(player.subsData);
+      if (!player.subsData.pending) { return; }
+    } else {
+      panelOpen('Subtitles', [
+        el('button', {
+          cls: 'ctl', 'data-nav': '', tabindex: '0', type: 'button',
+          text: 'Looking\u2026', disabled: 'disabled'
+        })
+      ]);
+    }
 
     api('/api/subs/' + player.vid).then(function (data) {
-      var nodes = [];
-
-      nodes.push(el('button', {
-        cls: 'ctl', 'data-nav': '', tabindex: '0', type: 'button', text: 'Off',
-        on: {
-          click: function () {
-            for (var i = 0; i < video.textTracks.length; i++) {
-              video.textTracks[i].mode = 'disabled';
-            }
-            panelClose();
-            toast('Subtitles off');
-          }
-        }
-      }));
-
-      data.tracks.forEach(function (track, index) {
-        nodes.push(el('button', {
-          cls: 'ctl', 'data-nav': '', tabindex: '0', type: 'button',
-          text: track.label || ('Track ' + (index + 1)),
-          on: {
-            click: function () {
-              ensureTracks(data.tracks);
-              for (var i = 0; i < video.textTracks.length; i++) {
-                video.textTracks[i].mode = (i === index) ? 'showing' : 'disabled';
-              }
-              panelClose();
-              toast('Subtitles: ' + (track.label || 'track ' + (index + 1)));
-            }
-          }
-        }));
-      });
-
-      if (!data.tracks.length) {
-        nodes.push(el('button', {
-          cls: 'ctl primary', 'data-nav': '', tabindex: '0', type: 'button',
-          text: data.subliminal ? 'Search for subtitles' : 'Look for subtitle files',
-          on: {
-            click: function () {
-              api('/api/subs/fetch', { method: 'POST', body: { vid: player.vid } })
-                .then(function () {
-                  toast('Looking for subtitles. Reopen this menu in a moment.', 5000);
-                  panelClose();
-                })
-                .catch(function (err) { toast('Could not start: ' + err.message); });
-            }
-          }
-        }));
-      }
-
-      var note = '';
-      if (data.skipped && data.skipped.length) {
-        note = data.skipped.length + ' track(s) skipped: '
-          + data.skipped.map(function (s) { return s.reason || s.codec; }).join('; ');
-      }
-      if (!data.tracks.length && !data.subliminal) {
-        note = (note ? note + ' ' : '')
-          + 'subliminal is not installed, so only embedded tracks and .srt files beside the video can be used.';
-      }
-      panelOpen('Subtitles', nodes, note);
+      if (state.player !== player) { return; }
+      player.subsData = data;
+      renderSubsPanel(data);
+      if (data.pending) { pollSubs(player, 0); }
     }).catch(function (err) {
       toast('Could not load subtitles: ' + err.message);
     });
+  }
+
+  function pollSubs(player, attempt) {
+    if (player.subsPoll) { clearTimeout(player.subsPoll); }
+    if (attempt > 20 || state.player !== player) { return; }
+    player.subsPoll = setTimeout(function () {
+      if (state.player !== player) { return; }
+      api('/api/subs/' + player.vid).then(function (data) {
+        if (state.player !== player) { return; }
+        player.subsData = data;
+        if (!$('panel').classList.contains('hidden')) {
+          renderSubsPanel(data);
+        }
+        if (data.pending) { pollSubs(player, attempt + 1); }
+        else if (!data.tracks.length) { toast('No subtitles found for this title.'); }
+      }).catch(function () { pollSubs(player, attempt + 1); });
+    }, 2000);
+  }
+
+  function renderSubsPanel(data) {
+    var player = state.player;
+    var video = $('video');
+    if (!player) { return; }
+    var nodes = [];
+
+    nodes.push(el('button', {
+      cls: 'ctl', 'data-nav': '', tabindex: '0', type: 'button', text: 'Off',
+      on: {
+        click: function () {
+          for (var i = 0; i < video.textTracks.length; i++) {
+            video.textTracks[i].mode = 'disabled';
+          }
+          panelClose();
+          toast('Subtitles off');
+        }
+      }
+    }));
+
+    data.tracks.forEach(function (track, index) {
+      nodes.push(el('button', {
+        cls: 'ctl', 'data-nav': '', tabindex: '0', type: 'button',
+        text: track.label || ('Track ' + (index + 1)),
+        on: {
+          click: function () {
+            ensureTracks(data.tracks);
+            for (var i = 0; i < video.textTracks.length; i++) {
+              video.textTracks[i].mode = (i === index) ? 'showing' : 'disabled';
+            }
+            panelClose();
+            toast('Subtitles: ' + (track.label || 'track ' + (index + 1)));
+          }
+        }
+      }));
+    });
+
+    if (data.pending) {
+      nodes.push(el('button', {
+        cls: 'ctl', 'data-nav': '', tabindex: '0', type: 'button',
+        text: 'Searching\u2026', disabled: 'disabled'
+      }));
+    } else if (!data.tracks.length && data.subliminal) {
+      nodes.push(el('button', {
+        cls: 'ctl primary', 'data-nav': '', tabindex: '0', type: 'button',
+        text: 'Search online',
+        on: {
+          click: function () {
+            var waiting = { tracks: [], skipped: data.skipped || [],
+                            pending: true, subliminal: true };
+            player.subsData = waiting;
+            renderSubsPanel(waiting);
+            api('/api/subs/fetch', { method: 'POST', body: { vid: player.vid } })
+              .then(function (result) {
+                if (state.player !== player) { return; }
+                result.subliminal = true;
+                player.subsData = result;
+                renderSubsPanel(result);
+                if (result.pending) { pollSubs(player, 0); }
+                else if (!result.tracks.length) { toast('No subtitles found online.'); }
+              })
+              .catch(function (err) { toast('Could not search: ' + err.message); });
+          }
+        }
+      }));
+    }
+
+    var note = '';
+    if (data.skipped && data.skipped.length) {
+      note = data.skipped.length + ' track(s) skipped: '
+        + data.skipped.map(function (s) { return s.reason || s.codec; }).join('; ');
+    }
+    if (!data.pending && !data.tracks.length && !data.subliminal) {
+      note = (note ? note + ' ' : '')
+        + 'No embedded track and no .srt beside the video. subliminal is not '
+        + 'installed, so there is nothing to download with.';
+    }
+    panelOpen('Subtitles', nodes, note);
   }
 
   function ensureTracks(tracks) {

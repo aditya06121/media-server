@@ -206,3 +206,89 @@ class TestCollect(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestOnDemandService(unittest.TestCase):
+    """Subtitles must come back in the request itself, not via a queue."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="ss-ondemand-"))
+        self.cfg = write_config(self.root)
+        from stream_server.library import Library
+        self.lib = Library(self.cfg, resolver=None)
+        self.service = subs.Service(self.cfg, self.lib)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _add_video(self, name="Show.S01E01.mkv"):
+        from .fixtures import HAVE_FFMPEG, generate_video
+        if not HAVE_FFMPEG:
+            self.skipTest("ffmpeg needed")
+        path = self.cfg.library_root / name
+        generate_video(path, seconds=1)
+        self.lib.scan(resolve_online=False)
+        return path, next(iter(self.lib.all_items()))
+
+    def test_sidecar_is_returned_in_the_first_call(self):
+        path, vid = self._add_video()
+        write_srt(path.with_suffix(".en.srt"))
+
+        result = self.service.ensure(vid, wait=20.0)
+
+        self.assertIsNotNone(result)
+        self.assertFalse(result["pending"], "local extraction must not be deferred")
+        self.assertEqual(len(result["tracks"]), 1)
+        self.assertEqual(result["tracks"][0]["origin"], "external")
+
+    def test_second_call_is_served_from_cache(self):
+        path, vid = self._add_video()
+        write_srt(path.with_suffix(".en.srt"))
+        self.service.ensure(vid, wait=20.0)
+
+        again = self.service.ensure(vid, wait=0.0)
+        self.assertFalse(again["pending"])
+        self.assertEqual(len(again["tracks"]), 1)
+
+    def test_no_subtitles_is_recorded_not_retried_forever(self):
+        path, vid = self._add_video("Bare.S01E01.mkv")
+        first = self.service.ensure(vid, wait=20.0)
+        self.assertEqual(first["tracks"], [])
+        self.assertFalse(first["pending"])
+        self.assertTrue(self.lib.get(vid).get("subs_checked"))
+
+        # A second call must answer from the recorded result immediately.
+        again = self.service.ensure(vid, wait=0.0)
+        self.assertFalse(again["pending"])
+
+    def test_unknown_id_returns_none(self):
+        self.assertIsNone(self.service.ensure("deadbeefcafe", wait=0.0))
+
+    def test_concurrent_callers_share_one_job(self):
+        import threading as _t
+        path, vid = self._add_video()
+        write_srt(path.with_suffix(".en.srt"))
+        results = []
+
+        def call():
+            results.append(self.service.ensure(vid, wait=20.0))
+
+        threads = [_t.Thread(target=call) for _ in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        self.assertEqual(len(results), 5)
+        for result in results:
+            self.assertEqual(len(result["tracks"]), 1)
+        # One vtt per track, not five copies.
+        self.assertEqual(len(list(self.cfg.subtitle_dir.glob("*.vtt"))), 1)
+
+    def test_prefetch_does_not_block(self):
+        path, vid = self._add_video()
+        write_srt(path.with_suffix(".en.srt"))
+        import time as _time
+        started = _time.monotonic()
+        self.assertTrue(self.service.prefetch(vid))
+        self.assertLess(_time.monotonic() - started, 2.0)

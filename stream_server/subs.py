@@ -17,10 +17,12 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 from . import media
-from .media import BITMAP_SUB_CODECS, TEXT_SUB_CODECS, MediaError
+from .media import (BITMAP_SUB_CODECS, TEXT_SUB_CODECS, MediaError, MediaInfo,
+                    Stream)
 
 log = logging.getLogger("subs")
 
@@ -115,7 +117,7 @@ def classify_embedded(info):
     return text, skipped
 
 
-def extract_embedded(src, type_index, dest_vtt, cfg):
+def extract_embedded(src, type_index, dest_vtt, cfg, timeout=600):
     """Extract one embedded text track straight to WebVTT."""
     dest_vtt = Path(dest_vtt)
     dest_vtt.parent.mkdir(parents=True, exist_ok=True)
@@ -125,7 +127,7 @@ def extract_embedded(src, type_index, dest_vtt, cfg):
         "-i", str(src), "-map", f"0:s:{type_index}",
         "-c:s", "webvtt", "-f", "webvtt", str(tmp),
     ]
-    media.run(cmd, timeout=600, nice_level=cfg.nice)
+    media.run(cmd, timeout=timeout, nice_level=cfg.nice)
     if tmp.stat().st_size == 0:
         tmp.unlink(missing_ok=True)
         raise MediaError("extracted subtitle track was empty")
@@ -273,3 +275,121 @@ def collect(video_path, info, dest_dir, slug, cfg, allow_download=True):
                 log.warning("downloaded subtitle unusable: %s", exc)
 
     return tracks, skipped
+
+
+class Service:
+    """On-demand subtitle collection, independent of the processing queue.
+
+    Pressing "Subtitles" used to enqueue a job behind the single pipeline
+    worker, so it could sit behind a whole episode remux.  This runs the work
+    on its own small pool and lets the request wait a few seconds for it, so
+    the common cases - a .srt beside the video, or an embedded text track -
+    come back in the very same response.  Only a subliminal download, which is
+    network-bound and may find nothing, is left to finish in the background.
+    """
+
+    def __init__(self, cfg, lib, workers=2):
+        self.cfg = cfg
+        self.lib = lib
+        self._guard = threading.Lock()
+        self._jobs = {}
+        self._slots = threading.BoundedSemaphore(workers)
+
+    # -- public ------------------------------------------------------------
+    def ensure(self, vid, wait=8.0, allow_download=False):
+        """Return {tracks, skipped, pending} or None if the id is unknown."""
+        record = self.lib.get(vid)
+        if not record:
+            return None
+
+        tracks = record.get("subtitles")
+        if tracks:
+            return self._result(tracks, record, pending=False)
+        if record.get("subs_checked") and not allow_download:
+            return self._result([], record, pending=False)
+        if allow_download and record.get("subs_download_tried"):
+            return self._result([], record, pending=False)
+
+        event = self._start(vid, allow_download)
+        if event is None:
+            return self._result([], record, pending=False)
+
+        finished = event.wait(max(0.0, wait))
+        record = self.lib.get(vid) or {}
+        return self._result(record.get("subtitles") or [], record,
+                            pending=not finished)
+
+    def prefetch(self, vid):
+        """Start local collection without waiting - used when a player opens."""
+        record = self.lib.get(vid)
+        if not record or record.get("subtitles") or record.get("subs_checked"):
+            return False
+        return self._start(vid, False) is not None
+
+    @staticmethod
+    def _result(tracks, record, pending):
+        return {
+            "tracks": list(tracks or []),
+            "skipped": list(record.get("subtitles_skipped") or []),
+            "pending": bool(pending),
+        }
+
+    # -- internals ----------------------------------------------------------
+    def _start(self, vid, allow_download):
+        with self._guard:
+            existing = self._jobs.get(vid)
+            if existing is not None:
+                return existing
+            record = self.lib.get(vid) or {}
+            path = self.lib.safe_path(record.get("path"))
+            if path is None or not path.is_file():
+                return None
+            event = threading.Event()
+            self._jobs[vid] = event
+            threading.Thread(
+                target=self._run, args=(vid, path, allow_download, event),
+                name=f"subs-{vid}", daemon=True,
+            ).start()
+            return event
+
+    def _run(self, vid, path, allow_download, event):
+        try:
+            with self._slots:
+                info = self._info_for(path)
+                tracks, skipped = collect(
+                    path, info, self.cfg.subtitle_dir, vid, self.cfg,
+                    allow_download=allow_download,
+                )
+                fields = {
+                    "subtitles": tracks,
+                    "subtitles_skipped": skipped,
+                    "subs_checked": True,
+                }
+                if allow_download:
+                    fields["subs_download_tried"] = True
+                self.lib.put(vid, fields)
+                log.info("subtitles for %s: %d track(s)%s",
+                         path.name, len(tracks),
+                         " (with download)" if allow_download else "")
+        except Exception:                 # noqa: BLE001 - never kill the thread
+            log.exception("on-demand subtitle collection failed for %s", path)
+            self.lib.put(vid, subs_checked=True)
+        finally:
+            event.set()
+            with self._guard:
+                self._jobs.pop(vid, None)
+
+    def _info_for(self, path):
+        """Rebuild just enough MediaInfo from the probe cache to avoid a
+        second ffprobe on a file we have already inspected."""
+        probe = self.lib.probe_cached(path) or {}
+        streams = []
+        for entry in probe.get("subs") or []:
+            index = int(entry.get("i") or 0)
+            streams.append(Stream(
+                index=index, kind="subtitle", codec=entry.get("codec", ""),
+                language=entry.get("lang", ""), title=entry.get("title", ""),
+                type_index=index,
+            ))
+        return MediaInfo(path=str(path), duration=probe.get("duration", 0),
+                         streams=streams)

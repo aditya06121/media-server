@@ -22,7 +22,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from . import posters
+from . import posters, subs
 from .library import STATUS_READY
 from .parse import normalize_key
 
@@ -100,12 +100,15 @@ def parse_range(header, size):
 class Context:
     """Everything the handler needs, assembled once in __main__."""
 
-    def __init__(self, cfg, lib, pipeline, resolver, progress):
+    def __init__(self, cfg, lib, pipeline, resolver, progress, subs_service=None):
         self.cfg = cfg
         self.lib = lib
         self.pipeline = pipeline
         self.resolver = resolver
         self.progress = progress
+        # Subtitles are collected off the processing queue so pressing
+        # "Subtitles" never waits behind an episode remux.
+        self.subs = subs_service or subs.Service(cfg, lib)
         self.started = time.time()
 
 
@@ -211,8 +214,12 @@ class Handler(BaseHTTPRequestHandler):
             vid = str(payload.get("vid", ""))
             if not _VID_RE.match(vid):
                 return self._error(HTTPStatus.BAD_REQUEST, "bad id")
-            self.ctx.pipeline.request_subs(vid)
-            return self._json({"ok": True, "queued": True}, status=HTTPStatus.ACCEPTED)
+            # A download is network-bound, so give it a short head start and
+            # let the page poll rather than holding the connection open.
+            result = self.ctx.subs.ensure(vid, wait=3.0, allow_download=True)
+            if result is None:
+                return self._error(HTTPStatus.NOT_FOUND, "not found")
+            return self._json(result, status=HTTPStatus.ACCEPTED)
         return self._error(HTTPStatus.NOT_FOUND, "not found")
 
     # -- responses -----------------------------------------------------------
@@ -366,14 +373,13 @@ class Handler(BaseHTTPRequestHandler):
         vid = raw.strip("/")
         if not _VID_RE.match(vid):
             return self._error(HTTPStatus.BAD_REQUEST, "bad id")
-        record = self.ctx.lib.get(vid)
-        if not record:
+        # Wait a few seconds for local extraction so a sidecar .srt or an
+        # embedded track comes back in this very response.
+        result = self.ctx.subs.ensure(vid, wait=8.0)
+        if result is None:
             return self._error(HTTPStatus.NOT_FOUND, "not found")
-        self._json({
-            "tracks": record.get("subtitles", []),
-            "skipped": record.get("subtitles_skipped", []),
-            "subliminal": bool(self.ctx.pipeline.status().get("subliminal")),
-        })
+        result["subliminal"] = bool(getattr(self.ctx.pipeline, "subliminal_path", None))
+        self._json(result)
 
     def _api_search(self, query):
         """Proxy for the Fix title screen."""
