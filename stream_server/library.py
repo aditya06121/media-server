@@ -395,6 +395,46 @@ class Library:
                             found.append(third)
         return found
 
+    def next_episode(self, vid):
+        """The episode that follows this one, or None.
+
+        Walks the same de-duplicated set the grid shows, so it never hands
+        back a copy that was collapsed out of view, and crosses into the next
+        season when a season runs out.  Only a playable episode counts: there
+        is no sense auto-advancing into something that will not start.
+        """
+        record = self.get(vid)
+        if not record or record.get("kind") != "series":
+            return None
+        if record.get("episode") is None:
+            return None
+        name = normalize_key(record.get("canonical_title")
+                            or record.get("series_title")
+                            or record.get("title") or "")
+        if not name:
+            return None
+
+        here = (record.get("season") or 1, record.get("episode"))
+        best = None
+        for candidate in self.visible_items().values():
+            if candidate.get("kind") != "series":
+                continue
+            if candidate.get("episode") is None:
+                continue
+            if candidate.get("status") not in (STATUS_READY, STATUS_MAY_NOT_PLAY):
+                continue
+            other = normalize_key(candidate.get("canonical_title")
+                                  or candidate.get("series_title")
+                                  or candidate.get("title") or "")
+            if other != name:
+                continue
+            spot = (candidate.get("season") or 1, candidate.get("episode"))
+            if spot <= here:
+                continue
+            if best is None or spot < best[0]:
+                best = (spot, candidate)
+        return best[1] if best else None
+
     def duplicate_outputs(self, vid):
         """Other finished copies of the same title as vid.
 

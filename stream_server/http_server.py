@@ -432,6 +432,21 @@ class Handler(BaseHTTPRequestHandler):
             "reasons": record.get("parse_reasons", []),
             "subtitles": record.get("subtitles", []),
             "subtitles_skipped": record.get("subtitles_skipped", []),
+            "next": self._next_json(record),
+        }
+
+    def _next_json(self, record):
+        """Just enough about the following episode to offer it."""
+        nxt = self.ctx.lib.next_episode(record["vid"])
+        if not nxt:
+            return None
+        return {
+            "vid": nxt["vid"],
+            "title": self.ctx.lib.display_title(nxt),
+            "season": nxt.get("season"),
+            "episode": nxt.get("episode"),
+            "episode_title": nxt.get("episode_title", ""),
+            "status": nxt.get("status", STATUS_READY),
         }
 
     def _api_subs(self, raw):

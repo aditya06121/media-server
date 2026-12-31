@@ -666,7 +666,13 @@
       trackEls: null,
       pendingDelay: null,
       subsData: null,
-      subsPoll: null
+      subsPoll: null,
+      next: null,
+      upNextTimer: null,
+      upNextLeft: 0,
+      upNextShown: false,
+      upNextDismissed: false,
+      wakeLock: null
     };
     state.player = player;
 
@@ -680,6 +686,7 @@
        * another episode; dropping it keeps the wrong video from starting. */
       if (state.player !== player) { return null; }
       player.item = item;
+      player.next = item.next || null;
       document.title = item.title || 'Playing';
       var heading = item.title || item.filename;
       if (item.kind === 'series' && item.episode !== null && item.episode !== undefined) {
@@ -756,19 +763,168 @@
       }
     };
 
-    video.ontimeupdate = updateSeek;
-    video.onplay = function () { updatePlayButton(); scheduleHide(); };
-    video.onpause = function () { updatePlayButton(); showControls(); };
+    video.ontimeupdate = function () {
+      updateSeek();
+      checkUpNext(player);
+    };
+    video.onplay = function () {
+      updatePlayButton();
+      scheduleHide();
+      acquireWakeLock(player);
+    };
+    video.onpause = function () {
+      updatePlayButton();
+      showControls();
+      releaseWakeLock(player);
+    };
     video.onwaiting = function () { $('spinner').classList.remove('hidden'); };
     video.onplaying = function () { $('spinner').classList.add('hidden'); };
     video.onended = function () {
       saveProgress(true);
       showControls();
+      releaseWakeLock(player);
+      showUpNext(player, true);
     };
 
     if (player.saveTimer) { clearInterval(player.saveTimer); }
     player.saveTimer = setInterval(function () { saveProgress(false); }, SAVE_EVERY_MS);
   }
+
+  /* ---------------- up next ----------------
+   * Shown in the last half minute so credits can be skipped, and counted
+   * down once the episode actually ends.  "Stay here" settles it for this
+   * episode only, so it does not come back a second later. */
+  var UPNEXT_WINDOW_S = 30;
+  var UPNEXT_COUNT_S = 10;
+
+  function nextLabel(next) {
+    var tag = '';
+    if (next.season !== null && next.season !== undefined
+        && next.episode !== null && next.episode !== undefined) {
+      tag = 'S' + (next.season < 10 ? '0' : '') + next.season
+        + 'E' + (next.episode < 10 ? '0' : '') + next.episode;
+    }
+    var parts = [];
+    if (tag) { parts.push(tag); }
+    if (next.episode_title) { parts.push(next.episode_title); }
+    return parts.length ? parts.join('  \u00b7  ') : (next.title || 'Next episode');
+  }
+
+  function hideUpNext(player) {
+    if (player && player.upNextTimer) {
+      clearInterval(player.upNextTimer);
+      player.upNextTimer = null;
+    }
+    if (player) { player.upNextShown = false; }
+    var box = $('upnext');
+    box.classList.add('hidden');
+    box.setAttribute('aria-hidden', 'true');
+  }
+
+  function goToNext(player) {
+    if (!player || !player.next) { return; }
+    var vid = player.next.vid;
+    hideUpNext(player);
+    location.hash = '#/play/' + vid;
+  }
+
+  function showUpNext(player, counting) {
+    if (!player || !player.next || player.upNextDismissed) { return; }
+    if (player.upNextShown && !counting) { return; }
+
+    var next = player.next;
+    var playable = next.status !== 'may_not_play';
+    $('upnext-title').textContent = nextLabel(next);
+
+    var label = $('upnext-label');
+    var playBtn = $('upnext-play');
+    var stopBtn = $('upnext-stop');
+    playBtn.onclick = function () { goToNext(player); };
+    stopBtn.onclick = function () {
+      player.upNextDismissed = true;
+      hideUpNext(player);
+    };
+
+    var box = $('upnext');
+    box.classList.remove('hidden');
+    box.setAttribute('aria-hidden', 'false');
+    player.upNextShown = true;
+
+    if (player.upNextTimer) {
+      clearInterval(player.upNextTimer);
+      player.upNextTimer = null;
+    }
+
+    /* Never start something known not to play on its own: that looks like a
+     * crash rather than a choice.  Offer it instead. */
+    if (!counting || !playable) {
+      label.textContent = playable ? 'Up next' : 'Up next \u00b7 may not play';
+      return;
+    }
+
+    player.upNextLeft = UPNEXT_COUNT_S;
+    label.textContent = 'Up next in ' + player.upNextLeft;
+    /* On a remote Enter has to land on something: once the video is over
+     * there is nothing else worth pressing. */
+    try { playBtn.focus(); } catch (e) { /* ignore */ }
+    player.upNextTimer = setInterval(function () {
+      if (state.player !== player) { return; }
+      player.upNextLeft -= 1;
+      if (player.upNextLeft <= 0) {
+        goToNext(player);
+        return;
+      }
+      label.textContent = 'Up next in ' + player.upNextLeft;
+    }, 1000);
+  }
+
+  function checkUpNext(player) {
+    if (!player || !player.next || player.upNextDismissed) { return; }
+    var video = $('video');
+    var duration = video.duration;
+    if (!duration || isNaN(duration)) { return; }
+    var left = duration - video.currentTime;
+    if (left <= UPNEXT_WINDOW_S && left > 0) {
+      showUpNext(player, false);
+    } else if (player.upNextShown && !player.upNextTimer) {
+      hideUpNext(player);          /* seeked back out of the window */
+    }
+  }
+
+  /* ---------------- keeping the screen awake ----------------
+   * A Fire TV stick sleeps on its own timer, and a browser playing video is
+   * not obviously "in use" to it the way a native app is.  The Screen Wake
+   * Lock API is the only lever a page has.  It is dropped whenever the tab
+   * is hidden, so it has to be taken again on the way back. */
+  function acquireWakeLock(player) {
+    if (!navigator.wakeLock || !player || player.wakeLock) { return; }
+    try {
+      navigator.wakeLock.request('screen').then(function (lock) {
+        if (state.player !== player) {
+          try { lock.release(); } catch (e) { /* ignore */ }
+          return;
+        }
+        player.wakeLock = lock;
+        lock.addEventListener('release', function () {
+          if (state.player === player) { player.wakeLock = null; }
+        });
+      }).catch(function () { /* refused: nothing else to try */ });
+    } catch (e) { /* not supported */ }
+  }
+
+  function releaseWakeLock(player) {
+    if (!player || !player.wakeLock) { return; }
+    try { player.wakeLock.release(); } catch (e) { /* ignore */ }
+    player.wakeLock = null;
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    var player = state.player;
+    if (!player) { return; }
+    if (document.visibilityState === 'visible' && !$('video').paused) {
+      acquireWakeLock(player);
+    }
+  });
 
   function closePlayer() {
     var player = state.player;
@@ -787,6 +943,9 @@
     video.onwaiting = null;
     video.onplaying = null;
     video.onended = null;
+
+    hideUpNext(player);
+    releaseWakeLock(player);
 
     try { video.pause(); } catch (e) { /* ignore */ }
     /* Silence any showing cues before the elements go, otherwise the last

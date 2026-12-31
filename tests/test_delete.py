@@ -368,3 +368,95 @@ class TestWhichCopyWins(DeleteCase):
 
         winners = [r["vid"] for r in self.lib.visible_items().values()]
         self.assertIn("a" * 12, winners)
+
+
+class TestNextEpisode(DeleteCase):
+    """What auto-advance follows at the end of an episode."""
+
+    def _ep(self, vid, season, episode, status="ready", title="Show"):
+        name = "%s - S%02dE%02d.mp4" % (title, season, episode)
+        path = self.cfg.library_root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * 2048)
+        self.lib.put(vid, {
+            "root": "library", "path": str(path), "rel": name, "filename": name,
+            "kind": "series", "title": title, "series_title": title,
+            "season": season, "episode": episode, "status": status,
+            "size": 2048,
+        })
+        return path
+
+    def test_it_finds_the_following_episode(self):
+        self._ep("a" * 12, 1, 1)
+        self._ep("b" * 12, 1, 2)
+        nxt = self.lib.next_episode("a" * 12)
+        self.assertIsNotNone(nxt)
+        self.assertEqual(nxt["vid"], "b" * 12)
+
+    def test_it_crosses_into_the_next_season(self):
+        self._ep("a" * 12, 1, 7)
+        self._ep("b" * 12, 2, 1)
+        nxt = self.lib.next_episode("a" * 12)
+        self.assertEqual(nxt["vid"], "b" * 12)
+
+    def test_it_skips_a_gap(self):
+        """A missing episode must not stop the run."""
+        self._ep("a" * 12, 1, 1)
+        self._ep("c" * 12, 1, 4)
+        nxt = self.lib.next_episode("a" * 12)
+        self.assertEqual(nxt["vid"], "c" * 12)
+
+    def test_the_last_episode_has_no_next(self):
+        self._ep("a" * 12, 1, 1)
+        self.assertIsNone(self.lib.next_episode("a" * 12))
+
+    def test_another_series_is_not_next(self):
+        self._ep("a" * 12, 1, 1, title="Show")
+        self._ep("b" * 12, 1, 2, title="Other")
+        self.assertIsNone(self.lib.next_episode("a" * 12))
+
+    def test_it_does_not_go_backwards(self):
+        self._ep("a" * 12, 1, 2)
+        self._ep("b" * 12, 1, 1)
+        self.assertIsNone(self.lib.next_episode("a" * 12))
+
+    def test_an_unconverted_episode_is_not_offered(self):
+        self._ep("a" * 12, 1, 1)
+        name = "Show.S01E02.mkv"
+        path = self.cfg.download_root / name
+        path.write_bytes(b"x" * 2048)
+        self.lib.put("b" * 12, {
+            "root": "downloads", "path": str(path), "rel": name,
+            "filename": name, "kind": "series", "title": "Show",
+            "series_title": "Show", "season": 1, "episode": 2,
+            "status": "source", "size": 2048,
+        })
+        self.assertIsNone(self.lib.next_episode("a" * 12),
+                          "auto-advance would start an unconverted file")
+
+    def test_a_movie_has_no_next(self):
+        path = self.cfg.library_root / "Film (2020).mp4"
+        path.write_bytes(b"x" * 2048)
+        self.lib.put("a" * 12, {
+            "root": "library", "path": str(path), "rel": "Film (2020).mp4",
+            "filename": "Film (2020).mp4", "kind": "movie", "title": "Film",
+            "year": 2020, "status": "ready", "size": 2048,
+        })
+        self.assertIsNone(self.lib.next_episode("a" * 12))
+
+    def test_it_never_offers_a_collapsed_duplicate(self):
+        """The grid hides one of two copies; advance must not land on it."""
+        self._ep("a" * 12, 1, 1)
+        self._ep("b" * 12, 1, 2)
+        dup = self.cfg.library_root / "Show - S01E02 - Pilot.mp4"
+        dup.write_bytes(b"x" * 2048)
+        self.lib.put("c" * 12, {
+            "root": "library", "path": str(dup), "rel": dup.name,
+            "filename": dup.name, "kind": "series", "title": "Show",
+            "series_title": "Show", "season": 1, "episode": 2,
+            "status": "ready", "size": 2048, "mtime": 9999,
+        })
+        nxt = self.lib.next_episode("a" * 12)
+        visible = [r["vid"] for r in self.lib.visible_items().values()]
+        self.assertIn(nxt["vid"], visible,
+                      "advance landed on a copy the grid does not show")

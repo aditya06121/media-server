@@ -129,10 +129,25 @@ this browser reports, which is what nav.js matches on.</p>
       video.audioTracks
         ? 'yes - switching could be instant'
         : 'no - switching builds a copy on the server');
+  /* Whether this page can stop the device sleeping mid-episode.  "yes" only
+     means the API exists; the live test below says whether it is granted. */
+  has('Screen Wake Lock API', !!navigator.wakeLock,
+      navigator.wakeLock
+        ? 'present - see the live test below'
+        : 'no - the device sleep timer is the only control');
   has('requestFullscreen', !!(document.documentElement.requestFullscreen ||
                               document.documentElement.webkitRequestFullscreen));
   has('video.webkitEnterFullscreen', !!video.webkitEnterFullscreen);
   has('fetch', typeof window.fetch === 'function');
+  if (navigator.wakeLock) {
+    navigator.wakeLock.request('screen').then(function (lock) {
+      row(featureTable, 'Wake lock granted', 'yes - the screen is held awake', 'yes');
+      setTimeout(function () { try { lock.release(); } catch (e) {} }, 2000);
+    }).catch(function (err) {
+      row(featureTable, 'Wake lock granted',
+          'no - ' + (err && err.name ? err.name : 'refused'), 'no');
+    });
+  }
   has('Promise', typeof window.Promise === 'function');
   has('CSS aspect-ratio', !!(window.CSS && CSS.supports && CSS.supports('aspect-ratio: 2/3')));
   has('CSS :has()', !!(window.CSS && CSS.supports && CSS.supports('selector(:has(*))')));
