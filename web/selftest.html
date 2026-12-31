@@ -24,6 +24,8 @@
            min-height:52px; font-family:inherit; }
   button:focus { outline:4px solid #ffd34d; outline-offset:3px; }
   #ua { color:#94a2b2; font-size:.85rem; word-break:break-all; }
+  p.note { color:#94a2b2; font-size:.9rem; max-width:70ch; margin:.8rem 0 0;
+           border-left:3px solid #212830; padding-left:.9rem; }
 </style>
 </head>
 <body>
@@ -36,6 +38,12 @@ the remote sends, and whether seeking by HTTP Range works end to end.</p>
 
 <h2>Codec support</h2>
 <table id="codecs"></table>
+
+<p class="note">A "yes" above means the browser accepts the format. It does not
+promise the hardware can decode it fast enough: a 1080p HEVC file may play
+while a 4K or high-bitrate one stutters on the same device. Test with a real
+file before trusting a row. A "no" is reliable in the other direction - that
+format will not play at all.</p>
 
 <h2>Player features</h2>
 <table id="features"></table>
@@ -82,16 +90,22 @@ this browser reports, which is what nav.js matches on.</p>
   var CODECS = [
     ['MP4 / H.264 High + AAC', 'video/mp4; codecs="avc1.640029, mp4a.40.2"'],
     ['MP4 / H.264 Main + AAC', 'video/mp4; codecs="avc1.4d401f, mp4a.40.2"'],
-    ['MP4 / HEVC (hvc1)',      'video/mp4; codecs="hvc1.1.6.L93.B0"'],
-    ['MP4 / HEVC (hev1)',      'video/mp4; codecs="hev1.1.6.L93.B0"'],
-    ['MP4 / AV1',              'video/mp4; codecs="av01.0.05M.08"'],
+    ['MP4 / H.264 High 10 (Hi10P)', 'video/mp4; codecs="avc1.6e0028"'],
+    ['MP4 / HEVC 8-bit (hvc1)', 'video/mp4; codecs="hvc1.1.6.L93.B0"'],
+    ['MP4 / HEVC 8-bit (hev1)', 'video/mp4; codecs="hev1.1.6.L93.B0"'],
+    ['MP4 / HEVC 10-bit Main10 1080p', 'video/mp4; codecs="hvc1.2.4.L120.B0"'],
+    ['MP4 / HEVC 10-bit Main10 4K',    'video/mp4; codecs="hvc1.2.4.L153.B0"'],
+    ['MP4 / AV1 8-bit',        'video/mp4; codecs="av01.0.05M.08"'],
+    ['MP4 / AV1 10-bit',       'video/mp4; codecs="av01.0.05M.10"'],
     ['MP4 / MPEG-4 Part 2 SP', 'video/mp4; codecs="mp4v.20.8"'],
     ['MP4 / MPEG-4 Part 2 ASP (XviD)', 'video/mp4; codecs="mp4v.20.240"'],
     ['AVI container',          'video/avi'],
-    ['WebM / VP9',             'video/webm; codecs="vp9"'],
+    ['WebM / VP9 8-bit',       'video/webm; codecs="vp09.00.10.08"'],
+    ['WebM / VP9 10-bit',      'video/webm; codecs="vp09.02.10.10"'],
     ['Matroska',               'video/x-matroska'],
     ['AAC audio',              'audio/mp4; codecs="mp4a.40.2"'],
-    ['AC-3 audio',             'audio/mp4; codecs="ac-3"']
+    ['AC-3 audio',             'audio/mp4; codecs="ac-3"'],
+    ['E-AC-3 audio',           'audio/mp4; codecs="ec-3"']
   ];
   var codecTable = document.getElementById('codecs');
   for (var i = 0; i < CODECS.length; i++) {
