@@ -102,10 +102,53 @@
     ready: 'Ready',
     processing: 'Processing',
     queued: 'Queued',
-    may_not_play: 'May not play',
+    may_not_play: 'Unsupported',
     failed: 'Failed',
     source: 'Not processed'
   };
+
+  /* Plain names for the formats the server flags. A raw ffprobe codec id
+   * tells a viewer nothing, and "mpeg4" is actively misleading: it reads like
+   * a modern format and is in fact the 2003 DivX/XviD one that no browser
+   * will decode. */
+  var CODEC_NAMES = {
+    mpeg4: 'XviD / DivX',
+    msmpeg4v1: 'old DivX', msmpeg4v2: 'old DivX', msmpeg4v3: 'DivX 3',
+    hevc: 'HEVC, also called H.265', av1: 'AV1', vp9: 'VP9', vc1: 'VC-1',
+    mpeg1video: 'MPEG-1', mpeg2video: 'MPEG-2, the DVD format',
+    h263: 'H.263', flv1: 'Flash video', svq3: 'Sorenson',
+    rv40: 'RealVideo', wmv1: 'Windows Media', wmv2: 'Windows Media',
+    wmv3: 'Windows Media', dvvideo: 'DV', theora: 'Theora'
+  };
+
+  function codecName(vcodec) {
+    if (!vcodec) { return ''; }
+    return CODEC_NAMES[String(vcodec).toLowerCase()] || String(vcodec).toUpperCase();
+  }
+
+  function knownUnplayable(item) {
+    var key = item && item.vcodec ? String(item.vcodec).toLowerCase() : '';
+    return Object.prototype.hasOwnProperty.call(CODEC_NAMES, key);
+  }
+
+  /* Shown when the file is flagged but has not actually failed yet: some of
+   * these do play on some devices, so it is a warning, not a verdict. */
+  function unsupportedWarning(item) {
+    var name = codecName(item && item.vcodec);
+    return 'This video is ' + (name || 'in an unusual format')
+      + ', which many devices cannot play. If it does not start, you need a'
+      + ' copy encoded in H.264.';
+  }
+
+  /* Shown once playback has genuinely failed. */
+  function unsupportedError(item) {
+    var name = codecName(item && item.vcodec);
+    return 'This video cannot be played here: it is '
+      + (name || 'in a format this device does not support')
+      + '. Nothing is wrong with the file and nothing can fix it from this'
+      + ' end - the device has no way to decode it. You need a copy of this'
+      + ' episode encoded in H.264.';
+  }
 
   function badge(status) {
     if (!status || status === 'ready') { return null; }
@@ -518,8 +561,7 @@
       $('ctl-title').textContent = heading;
 
       if (item.status === 'may_not_play') {
-        toast('This title is ' + (item.vcodec || 'an unsupported codec').toUpperCase()
-          + ' and may not play on this device.', 6000);
+        toast(unsupportedWarning(item), 7000);
       } else if (item.status === 'processing' || item.status === 'queued') {
         toast('Still processing - playback may fail.', 5000);
       }
@@ -574,9 +616,15 @@
 
     video.onerror = function () {
       $('spinner').classList.add('hidden');
-      var codec = (player.item && player.item.vcodec) ? player.item.vcodec.toUpperCase() : '';
-      toast('This file would not play' + (codec ? ' (' + codec + ')' : '')
-        + '. Check /selftest to see what this device supports.', 7000);
+      var item = player.item;
+      /* An episode remuxed before its codec was on the flag list still says
+       * "ready", so go by the codec as well as the status. */
+      if (item && (item.status === 'may_not_play' || knownUnplayable(item))) {
+        toast(unsupportedError(item), 10000);
+      } else {
+        toast('This video would not play. If it has only just finished'
+          + ' processing, give it a moment and try again.', 7000);
+      }
     };
 
     video.ontimeupdate = updateSeek;

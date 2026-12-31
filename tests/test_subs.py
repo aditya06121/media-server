@@ -364,10 +364,18 @@ while i < len(args):
         paths.append(a)
     i += 1
 
-Path(os.environ["STUB_LOG"]).write_text(
-    f"lang={lang} providers={','.join(providers)} dir={bool(directory)}\n")
+# Appended, not overwritten: a fallback chain makes several calls and each
+# one has to stay visible to the test.
+with open(os.environ["STUB_LOG"], "a") as handle:
+    handle.write(f"lang={lang} providers={','.join(providers)} dir={bool(directory)}\n")
 
 if os.environ.get("STUB_FIND") == "0":
+    print("0 subtitle downloaded")
+    sys.exit(0)
+
+# Only this provider has the subtitle; everything else comes back empty.
+only = os.environ.get("STUB_OK_PROVIDER")
+if only and only not in providers:
     print("0 subtitle downloaded")
     sys.exit(0)
 
@@ -395,6 +403,7 @@ class TestDownloadPath(unittest.TestCase):
         self.log = self.root / "stub.log"
         os.environ["STUB_LOG"] = str(self.log)
         os.environ.pop("STUB_FIND", None)
+        os.environ.pop("STUB_OK_PROVIDER", None)
         subs._HELP_CACHE.clear()
 
         from stream_server.library import Library
@@ -404,6 +413,7 @@ class TestDownloadPath(unittest.TestCase):
     def tearDown(self):
         os.environ.pop("STUB_LOG", None)
         os.environ.pop("STUB_FIND", None)
+        os.environ.pop("STUB_OK_PROVIDER", None)
         subs._HELP_CACHE.clear()
         shutil.rmtree(self.root, ignore_errors=True)
 
@@ -502,3 +512,127 @@ class TestDownloadPath(unittest.TestCase):
         out = subs.download_with_subliminal(path, self.cfg, language="../../etc")
         self.assertEqual(out, [])
         self.assertFalse(self.log.exists())
+
+
+class TestAutoDownload(unittest.TestCase):
+    """Fetching a subtitle without being asked, and retrying on failure.
+
+    The point of the retry chain is that one provider being down or rate
+    limiting the request should not look the same as the subtitle not
+    existing, so these check both that the fallbacks happen and that they
+    stop as soon as something works.
+    """
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="ss-auto-"))
+        self.cfg = write_config(self.root, metadata={"subliminal": "auto"})
+        binary = self.cfg.state_dir / "venv" / "bin" / "subliminal"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.write_text(STUB_SUBLIMINAL, encoding="utf-8")
+        binary.chmod(0o755)
+        self.log = self.root / "stub.log"
+        os.environ["STUB_LOG"] = str(self.log)
+        os.environ.pop("STUB_FIND", None)
+        os.environ.pop("STUB_OK_PROVIDER", None)
+        subs._HELP_CACHE.clear()
+
+        from stream_server.library import Library
+        self.lib = Library(self.cfg, resolver=None)
+        self.service = subs.Service(self.cfg, self.lib)
+
+    def tearDown(self):
+        for name in ("STUB_LOG", "STUB_FIND", "STUB_OK_PROVIDER"):
+            os.environ.pop(name, None)
+        subs._HELP_CACHE.clear()
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _video(self, name="Auto.S01E01.mkv"):
+        from .fixtures import HAVE_FFMPEG, generate_video
+        if not HAVE_FFMPEG:
+            self.skipTest("ffmpeg needed")
+        generate_video(self.cfg.library_root / name, seconds=1)
+        self.lib.scan(resolve_online=False)
+        return next(iter(self.lib.all_items()))
+
+    def _attempts(self):
+        if not self.log.exists():
+            return []
+        return [line for line in self.log.read_text().splitlines() if line.strip()]
+
+    def test_a_video_with_no_subtitles_gets_one_fetched(self):
+        vid = self._video()
+        result = self.service.ensure(vid, wait=20.0)
+        self.assertEqual(len(result["tracks"]), 1, result)
+        self.assertEqual(result["tracks"][0]["origin"], "subliminal")
+        self.assertTrue(self.lib.get(vid)["subs_auto"])
+
+    def test_the_first_search_asks_every_provider_at_once(self):
+        self.service.ensure(self._video(), wait=20.0)
+        attempts = self._attempts()
+        self.assertEqual(len(attempts), 1, attempts)
+        self.assertIn("providers=", attempts[0])
+        self.assertNotIn("providers=opensubtitles", attempts[0])
+
+    def test_it_falls_back_to_individual_providers(self):
+        """The combined search finds nothing; a single provider has it.
+
+        addic7ed is the first provider the stub advertises, so it is the
+        first fallback the chain reaches under the default budget of 3.
+        """
+        os.environ["STUB_OK_PROVIDER"] = "addic7ed"
+        vid = self._video()
+        result = self.service.ensure(vid, wait=30.0)
+        attempts = self._attempts()
+        self.assertEqual(len(attempts), 2, attempts)
+        self.assertIn("providers=addic7ed", attempts[1])
+        self.assertEqual(len(result["tracks"]), 1, result)
+        self.assertIn("addic7ed", result["tracks"][0]["label"].lower())
+
+    def test_a_later_provider_is_reached_when_the_budget_allows(self):
+        os.environ["STUB_OK_PROVIDER"] = "tvsubtitles"
+        self.cfg.auto_subtitle_attempts = 9
+        vid = self._video()
+        result = self.service.ensure(vid, wait=40.0)
+        self.assertEqual(len(result["tracks"]), 1, result)
+        self.assertIn("tvsubtitles", result["tracks"][0]["label"].lower())
+
+    def test_searching_stops_at_the_first_success(self):
+        """A working first search must not cost any extra requests."""
+        self.service.ensure(self._video(), wait=20.0)
+        self.assertEqual(len(self._attempts()), 1)
+
+    def test_attempts_are_capped_by_config(self):
+        self.cfg.auto_subtitle_attempts = 2
+        os.environ["STUB_FIND"] = "0"
+        vid = self._video()
+        self.service.ensure(vid, wait=30.0)
+        self.assertEqual(len(self._attempts()), 2, self._attempts())
+        self.assertEqual(self.lib.get(vid)["subtitles"], [])
+
+    def test_a_file_with_nothing_anywhere_is_not_searched_again(self):
+        os.environ["STUB_FIND"] = "0"
+        vid = self._video()
+        self.service.ensure(vid, wait=30.0)
+        first = len(self._attempts())
+        self.assertGreater(first, 0)
+        self.service.ensure(vid, wait=30.0)
+        self.assertEqual(len(self._attempts()), first,
+                         "the search ran again for a file already exhausted")
+
+    def test_auto_off_means_no_network_at_all(self):
+        self.cfg.auto_subtitles = False
+        service = subs.Service(self.cfg, self.lib)
+        vid = self._video()
+        result = service.ensure(vid, wait=20.0)
+        self.assertEqual(result["tracks"], [])
+        self.assertEqual(self._attempts(), [])
+        self.assertFalse(service.options()["auto"])
+
+    def test_a_local_subtitle_wins_and_nothing_is_downloaded(self):
+        vid = self._video("Local.S01E02.mkv")
+        path = Path(self.lib.get(vid)["path"])
+        write_srt(path.with_suffix(".srt"))
+        result = self.service.ensure(vid, wait=20.0)
+        self.assertEqual(len(result["tracks"]), 1)
+        self.assertNotEqual(result["tracks"][0]["origin"], "subliminal")
+        self.assertEqual(self._attempts(), [])

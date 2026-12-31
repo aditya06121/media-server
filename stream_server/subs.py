@@ -368,12 +368,16 @@ class Service:
         self._guard = threading.Lock()
         self._jobs = {}
         self._slots = threading.BoundedSemaphore(workers)
+        # Looked up once: options() is called on every subtitle request and
+        # this touches the filesystem.
+        self._subliminal = bool(subliminal_available(cfg))
 
     # -- public ------------------------------------------------------------
     def options(self):
         """What the UI may offer for a download."""
         return {
-            "subliminal": bool(subliminal_available(self.cfg)),
+            "subliminal": self._subliminal,
+            "auto": self._auto_enabled(),
             "providers": available_providers(self.cfg),
             "languages": list(self.cfg.subtitle_languages),
             "default_language": self.cfg.subtitle_language,
@@ -387,11 +391,9 @@ class Service:
             return None
 
         if not allow_download:
-            tracks = record.get("subtitles")
-            if tracks:
-                return self._result(tracks, record, pending=False)
-            if record.get("subs_checked"):
-                return self._result([], record, pending=False)
+            if not self._needs_work(record):
+                return self._result(record.get("subtitles") or [], record,
+                                    pending=False)
         else:
             if not self._may_download(record, language, providers):
                 return self._result(record.get("subtitles") or [], record,
@@ -410,11 +412,27 @@ class Service:
     def prefetch(self, vid):
         """Start local collection without waiting - used when a player opens."""
         record = self.lib.get(vid)
-        if not record or record.get("subtitles") or record.get("subs_checked"):
+        if not record or not self._needs_work(record):
             return False
         return self._start(vid, False, None, None) is not None
 
     # -- internals ----------------------------------------------------------
+    def _auto_enabled(self):
+        return bool(self.cfg.auto_subtitles) and self._subliminal
+
+    def _needs_work(self, record):
+        """Whether there is still something to try for this file.
+
+        A local-only pass sets subs_checked, so that alone cannot gate the
+        work any more: a file checked before auto-download was switched on,
+        or checked while subliminal was missing, still deserves its turn.
+        """
+        if record.get("subtitles"):
+            return False
+        if not record.get("subs_checked"):
+            return True
+        return self._auto_enabled() and not record.get("subs_auto")
+
     @staticmethod
     def _attempt_key(language, providers):
         return f"{language or 'default'}:{','.join(sorted(providers or [])) or 'default'}"
@@ -456,7 +474,12 @@ class Service:
                 if allow_download:
                     self._do_download(vid, path, language, providers)
                 else:
-                    self._do_local(vid, path)
+                    record = self.lib.get(vid) or {}
+                    if not record.get("subs_checked"):
+                        self._do_local(vid, path)
+                    record = self.lib.get(vid) or {}
+                    if not record.get("subtitles") and self._auto_enabled():
+                        self._do_auto_download(vid, path)
         except Exception:                 # noqa: BLE001 - never kill the thread
             log.exception("on-demand subtitle collection failed for %s", path)
             self.lib.put(vid, subs_checked=True)
@@ -526,6 +549,48 @@ class Service:
             "subs_tried": tried,
         })
         log.info("subtitles for %s: %d downloaded (%s)", path.name, added, key)
+
+    def _do_auto_download(self, vid, path):
+        """Fetch a subtitle without being asked, and keep trying on failure.
+
+        subliminal's plain run asks every configured provider at once and
+        keeps the single best match, which is usually the end of it.  When it
+        comes back empty the cause is normally one provider being down, rate
+        limiting the request or missing this particular release - not the
+        subtitle being absent everywhere - so the remaining providers each get
+        a turn of their own before the file is given up on.  Attempts stop at
+        the first one that actually yields a track, so the common case is
+        still a single search and the fallbacks only cost anything when they
+        are needed.
+        """
+        language = self.cfg.subtitle_language
+        # None means "every provider, best match" and is always tried first.
+        attempts = [None]
+        for name in available_providers(self.cfg):
+            if len(attempts) >= self.cfg.auto_subtitle_attempts:
+                break
+            attempts.append([name])
+
+        found = False
+        try:
+            for providers in attempts:
+                record = self.lib.get(vid) or {}
+                if record.get("subtitles"):
+                    found = True
+                    break
+                if not self._may_download(record, language, providers):
+                    continue
+                self._do_download(vid, path, language, providers)
+                if (self.lib.get(vid) or {}).get("subtitles"):
+                    found = True
+                    break
+        finally:
+            # Recorded either way: without it every open of an episode with no
+            # subtitle anywhere would start the whole search again.
+            self.lib.put(vid, subs_auto=True)
+        log.info("auto subtitles for %s: %s", path.name,
+                 "found" if found else "nothing after %d attempt(s)" % len(attempts))
+        return found
 
     def _info_for(self, path):
         """Rebuild just enough MediaInfo from the probe cache to avoid a

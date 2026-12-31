@@ -57,6 +57,8 @@ DEFAULTS = {
         "subtitle_language": "en",
         "subtitle_languages": "en, hi, es, fr, de, pt-BR",
         "subtitle_providers": "",
+        "auto_subtitles": "true",
+        "auto_subtitle_attempts": "3",
     },
     "audio_delay": {
         "max_variants": "2",
@@ -132,6 +134,9 @@ class Config:
             self.subtitle_languages.insert(0, self.subtitle_language)
         # Empty means "whatever subliminal uses by default".
         self.subtitle_providers = self._list("metadata", "subtitle_providers")
+        self.auto_subtitles = self._bool("metadata", "auto_subtitles")
+        self.auto_subtitle_attempts = max(
+            1, self._int("metadata", "auto_subtitle_attempts"))
 
         # [audio_delay]
         self.max_variants = max(1, self._int("audio_delay", "max_variants"))
