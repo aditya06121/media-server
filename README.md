@@ -19,7 +19,7 @@ job runs at a time at the lowest CPU and IO priority, and video is sent with
 - [Install on the Pi](#install-on-the-pi)
 - [Deploying changes from the Mac](#deploying-changes-from-the-mac)
 - [Configuration](#configuration)
-- [Turning off dry run](#turning-off-dry-run)
+- [Where your files end up](#where-your-files-end-up)
 - [How titles are worked out](#how-titles-are-worked-out)
 - [The processing pipeline](#the-processing-pipeline)
 - [Using it on a Fire TV](#using-it-on-a-fire-tv)
@@ -165,8 +165,9 @@ version). The settings worth knowing:
 
 | Setting | Default | What it does |
 |---|---|---|
-| `processing.dry_run` | `true` | Logs deletions instead of performing them |
-| `processing.delete_orphans` | `false` | Whether files no torrent owns may be deleted |
+| `paths.library_root` | `~/media/series` | Where converted files go; same as the download folder by default |
+| `processing.dry_run` | `false` | When true, logs deletions instead of performing them |
+| `processing.delete_orphans` | `true` | Whether files no torrent owns may be deleted |
 | `processing.min_free_bytes` | 512 MiB | Floor of free space to keep |
 | `processing.size_headroom` | 1.15 | Free space needed = source × this + the floor |
 | `processing.flag_codecs` | hevc, av1, … | Remuxed and served, but labelled "may not play" |
@@ -180,16 +181,60 @@ version). The settings worth knowing:
 
 ---
 
-## Turning off dry run
+## Changing settings after an install
 
-`dry_run = true` is the default and nothing is ever deleted while it is on.
-Before turning it off, watch it work once:
+`config.ini` is not in the repository, so `git pull` cannot change a setting
+that is already written there. Anything that has to change in an existing
+install is migrated instead: the systemd unit runs
+`python3 -m stream_server.migrate config.ini` before starting the server.
+
+A migration only ever rewrites a value that is **still a shipped default**. If
+you have set it to something of your own it is left exactly as it is, and the
+log says so. Each migration is recorded by name under `[meta] applied`, so it
+runs once — change a setting back afterwards and it stays changed. The previous
+file is kept as `config.ini.before-migration`, and comments are preserved,
+because the file is edited line by line rather than through `configparser`
+(which discards every comment it reads).
+
+`install.sh` marks all current migrations as applied on a config it has just
+written from the example, so a new install is never "migrated" away from
+settings it was only just given.
+
+```bash
+journalctl -u stream-server | grep '^settings:'
+```
+
+---
+
+## Where your files end up
+
+By default there is **one copy of each episode, in your download folder**.
+
+A finished download at `~/media/series/Some.Show.S01.1080p.WEB-DL/` is converted
+into `~/media/series/Some Show/Season 01/Some Show - S01E01 - Title.mp4`, and
+once that output has been verified the original is deleted. The torrent is
+removed through the qBittorrent API, which takes its data with it.
+
+`library_root` is what controls this. Leave it equal to `download_root` and you
+get the single-copy layout above. Point it somewhere else — another disk, say —
+and converted files go there instead, which is useful but means both copies
+exist until the originals are cleaned up.
+
+Two settings decide whether originals are actually removed:
+
+- `dry_run = true` stops every deletion and logs it instead. Nothing is ever
+  removed while it is on, which also means every episode exists twice.
+- `delete_orphans = false` keeps the originals of files no torrent owns, even
+  after a successful conversion. A torrent you have already removed leaves
+  exactly such a file, so this is on by default.
+
+### Watching it before trusting it
+
+Set `dry_run = true`, restart, and read the log:
 
 ```bash
 journalctl -u stream-server -f | grep 'DRY RUN'
 ```
-
-You will see lines like:
 
 ```
 DRY RUN: would delete 2 original(s) (2.4 GiB) for 'The.Bear.S03.1080p.WEB-DL-NTb'
@@ -197,17 +242,14 @@ DRY RUN:   would delete /home/aditya/media/series/The.Bear.S03.../The.Bear.S03E0
 DRY RUN:   would remove torrent a1b2c3d4e5f6 with its files
 ```
 
-Check that the files named are the ones you expect and that the matching MP4s
-really are in `~/media/library`. Then:
+Check the files named are the ones you expect and that the matching MP4s exist,
+then set it back to `false` and restart.
 
-```bash
-sed -i 's/^dry_run = true/dry_run = false/' ~/stream-server/config.ini
-sudo systemctl restart stream-server
-```
-
-Groups already marked `retained` because of the dry run are not retried
-automatically. To reprocess them, stop the service, delete
-`~/.local/share/stream-server/jobs.json`, and start it again.
+A group already marked `retained` — by a dry run, or by `delete_orphans`
+being off — is **not** retried when you change the setting. Reviewing is
+one-shot. To make it reconsider, stop the service, delete
+`~/.local/share/stream-server/jobs.json`, and start it again; the files are
+re-discovered and already-converted ones are recognised rather than redone.
 
 ---
 

@@ -134,10 +134,12 @@ class Library:
                                    default={}, min_interval=2.0)
         self.probe_cache = JsonStore(cfg.state_dir / "probes.json",
                                      default={}, min_interval=10.0)
-        self._roots = {
-            "library": cfg.library_root,
-            "downloads": cfg.download_root,
-        }
+        # "library" first, so a path that is under both roots is labelled as
+        # an output.  When the two are the same folder there is only one root,
+        # or every file would be indexed twice under two different ids.
+        self._roots = {"library": cfg.library_root}
+        if not cfg.single_root:
+            self._roots["downloads"] = cfg.download_root
 
     # -- path safety -------------------------------------------------------
     def safe_path(self, raw_path):
@@ -304,6 +306,26 @@ class Library:
             data["scanned"] = time.time()
         self.index.flush(force=True)
         return len(seen)
+
+    def vid_for(self, path):
+        """The id a scan would give this path, or None if it is outside.
+
+        The pipeline has to agree with the scan about a file's id, and it
+        cannot work the label out from which step it is in: when the library
+        and download folders are the same, a produced file and a source file
+        live in the same place.
+        """
+        try:
+            real = Path(os.path.realpath(str(path)))
+        except OSError:
+            return None
+        for label, root in self._roots.items():
+            try:
+                rel = real.relative_to(Path(os.path.realpath(str(root))))
+            except (OSError, ValueError):
+                continue
+            return make_vid(label, str(rel).replace(os.sep, "/"))
+        return None
 
     def related_vids(self, vid):
         """A title's own record plus any record it superseded.

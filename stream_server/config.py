@@ -18,7 +18,7 @@ DEFAULTS = {
     },
     "paths": {
         "download_root": "~/media/series",
-        "library_root": "~/media/library",
+        "library_root": "~/media/series",
         "state_dir": "~/.local/share/stream-server",
         "cache_dir": "~/.cache/stream-server",
     },
@@ -30,8 +30,8 @@ DEFAULTS = {
         "poll_interval": "30",
     },
     "processing": {
-        "dry_run": "true",
-        "delete_orphans": "false",
+        "dry_run": "false",
+        "delete_orphans": "true",
         "min_free_bytes": str(512 * 1024 * 1024),
         "size_headroom": "1.15",
         "ffmpeg": "ffmpeg",
@@ -154,6 +154,21 @@ class Config:
     @property
     def variant_dir(self) -> Path:
         return self.library_root / ".variants"
+
+    @property
+    def single_root(self):
+        """True when finished files are written into the download folder.
+
+        Setting library_root to the download folder is supported on purpose -
+        it is how you keep one copy in one place - but it means a produced
+        file sits where sources are looked for, so the index and the pipeline
+        both have to stop treating "source" and "output" as separate places.
+        """
+        try:
+            return (os.path.realpath(self.library_root)
+                    == os.path.realpath(self.download_root))
+        except OSError:
+            return str(self.library_root) == str(self.download_root)
 
     @property
     def media_roots(self):

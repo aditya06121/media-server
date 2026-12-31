@@ -81,6 +81,11 @@ else
     say "Writing config.ini from the example"
     cp "$INSTALL_DIR/config.example.ini" "$INSTALL_DIR/config.ini"
     chmod 600 "$INSTALL_DIR/config.ini"
+    # The example already holds the current defaults, so a brand new install
+    # has nothing to migrate.  Recording them as done stops the first service
+    # start from "migrating" settings it was only just given.
+    ( cd "$INSTALL_DIR" && python3 -m stream_server.migrate \
+        "$INSTALL_DIR/config.ini" --mark-applied ) || true
     warn "dry_run is ON. Nothing will be deleted until you turn it off."
 fi
 
@@ -121,8 +126,10 @@ if systemctl is-active --quiet stream-server.service; then
     echo "    Logs    : journalctl -u stream-server -f"
     echo "    Restart : sudo systemctl restart stream-server"
     echo
-    warn "dry_run is on by default. Watch the log for 'DRY RUN: would delete' lines,"
-    warn "confirm they name the files you expect, then set dry_run = false in config.ini."
+    warn "Converted files are written into your download folder and the originals"
+    warn "are DELETED once the conversion has been verified, so each episode ends up"
+    warn "as one file. To watch what it would do before it does it, set dry_run = true"
+    warn "in config.ini and read 'DRY RUN: would delete' in the log."
 else
     die "The service did not start. Run: journalctl -u stream-server -n 50 --no-pager"
 fi

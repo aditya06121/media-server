@@ -254,6 +254,11 @@ class Pipeline(threading.Thread):
                 continue
             if any(real.startswith(b + os.sep) for b in busy):
                 continue
+            # When finished files are written into the download folder, the
+            # pipeline's own output is sitting in the place it looks for work.
+            # Without this it would convert it again, and again, forever.
+            if self._is_produced(absolute):
+                continue
             orphans.append(absolute)
         for orphan in orphans:
             self._register_group(
@@ -263,6 +268,20 @@ class Pipeline(threading.Thread):
                 torrent_hash=None,
                 files=[orphan],
             )
+
+    @staticmethod
+    def _same_file(first, second):
+        try:
+            return os.path.realpath(str(first)) == os.path.realpath(str(second))
+        except OSError:
+            return str(first) == str(second)
+
+    def _is_produced(self, path):
+        """Whether this file is one the pipeline made."""
+        vid = self.lib.vid_for(path)
+        if not vid:
+            return False
+        return bool((self.lib.get(vid) or {}).get("produced"))
 
     def _register_group(self, group_id, kind, name, torrent_hash, files):
         with self.state.mutate() as data:
@@ -377,6 +396,21 @@ class Pipeline(threading.Thread):
             tracks, skipped = [], []
         self.lib.put(vid, subtitles=tracks, subtitles_skipped=skipped)
 
+        # 2b. Already where it belongs.  This happens when finished files are
+        #     written into the download folder: the output path and the source
+        #     path are the same file.  Remuxing would write it through a temp
+        #     file and then replace itself, and - far worse - cleanup would
+        #     then delete the very file it had just produced.
+        if self._same_file(dest, source):
+            flagged = (info.video_codec or "").lower() in cfg.flag_codecs
+            out_vid = self._index_output(source, record, tracks, flagged)
+            self._set_file(group_id, source_path,
+                           status=FILE_FLAGGED if flagged else FILE_DONE,
+                           output=source_path, out_vid=out_vid,
+                           reason="already in place")
+            log.info("%s is already where it belongs; left alone", source.name)
+            return
+
         # 3. Disk space.
         ok, available, required = media.have_space_for(info.size, dest.parent, cfg)
         if not ok:
@@ -431,25 +465,26 @@ class Pipeline(threading.Thread):
 
     def _index_source(self, source):
         """Make sure a source file has an index entry, and return its vid."""
-        root = self.cfg.download_root
-        try:
-            rel = Path(source).relative_to(root)
-            label = "downloads"
-        except ValueError:
-            rel = Path(source).name
-            label = "downloads"
-        vid = library.make_vid(label, str(rel).replace(os.sep, "/"))
+        vid = self.lib.vid_for(source)
+        if vid is None:
+            # Outside both roots: fall back to the old naming so the file can
+            # still be tracked rather than silently skipped.
+            vid = library.make_vid("downloads", Path(source).name)
         if not self.lib.get(vid):
             self.lib.scan(resolve_online=bool(self.resolver))
         return vid
 
     def _index_output(self, dest, source_record, tracks, flagged):
         rel = Path(dest).relative_to(self.cfg.library_root)
-        vid = library.make_vid("library", str(rel).replace(os.sep, "/"))
+        vid = self.lib.vid_for(dest) or library.make_vid(
+            "library", str(rel).replace(os.sep, "/"))
         stat = dest.stat()
         fields = {
             "vid": vid,
             "root": "library",
+            # Marks this as something the pipeline made, so discovery will not
+            # pick it up as work when it lands in the download folder.
+            "produced": True,
             "path": str(dest),
             "rel": str(rel).replace(os.sep, "/"),
             "filename": dest.name,
@@ -558,7 +593,23 @@ class Pipeline(threading.Thread):
             self._mark_group(group_id, GROUP_RETAINED, note="orphan retention")
             return
 
-        self._cleanup(group_id, kind, name, torrent_hash, list(files))
+        # A file that was already at its destination is its own output.  It
+        # must never reach the delete list, or cleanup would remove the
+        # finished file and leave nothing behind.
+        deletable = [path for path, entry in files.items()
+                     if not self._same_file(entry.get("output") or "\0", path)]
+        if not deletable:
+            log.info("group %r needed no conversion; nothing to clean up", name)
+            self._mark_group(group_id, GROUP_CLEANED, note="already in place")
+            return
+        if kind == "torrent" and len(deletable) != len(files):
+            # Removing the torrent takes its whole payload with it, which would
+            # include the finished file sitting among the originals.
+            log.warning("group %r holds its own output; originals kept", name)
+            self._mark_group(group_id, GROUP_RETAINED, note="output among originals")
+            return
+
+        self._cleanup(group_id, kind, name, torrent_hash, deletable)
 
     def _cleanup(self, group_id, kind, name, torrent_hash, paths):
         """Remove the originals.  The only destructive code in the project."""

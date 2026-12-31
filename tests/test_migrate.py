@@ -1,0 +1,193 @@
+"""Settings migrations.
+
+config.ini is not in the repository, so a `git pull` cannot change a setting
+already written there. These check the two properties that make rewriting
+somebody's settings file acceptable: it only touches values still at a shipped
+default, and it runs once.
+"""
+
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from stream_server import migrate
+
+EXAMPLE = Path(__file__).resolve().parent.parent / "config.example.ini"
+
+# What the project used to ship.  Written out here rather than copied from
+# config.example.ini, because the example moves on with the defaults and these
+# tests are about migrating away from the old values specifically.
+OLD_CONFIG = """[server]
+# A comment that must survive.
+port = 8000
+
+[paths]
+download_root = ~/media/series
+library_root = ~/media/library
+state_dir = ~/.local/share/stream-server
+
+[processing]
+# DRY RUN: deletions are only logged.
+dry_run = true
+# Orphan originals are kept.
+delete_orphans = false
+min_free_bytes = 536870912
+
+[metadata]
+posters = true
+"""
+
+
+class MigrateCase(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="ss-migrate-"))
+        self.path = self.root / "config.ini"
+        self.path.write_text(OLD_CONFIG, encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def value(self, section, key):
+        lines = self.path.read_text(encoding="utf-8").splitlines(keepends=True)
+        return migrate.read_option(lines, section, key)
+
+
+class TestApplying(MigrateCase):
+    def test_shipped_defaults_are_moved_to_the_new_ones(self):
+        migrate.migrate(self.path)
+        self.assertEqual(self.value("paths", "library_root"),
+                         self.value("paths", "download_root"))
+        self.assertEqual(self.value("processing", "dry_run"), "false")
+        self.assertEqual(self.value("processing", "delete_orphans"), "true")
+
+    def test_running_twice_changes_nothing_further(self):
+        migrate.migrate(self.path)
+        after_first = self.path.read_text(encoding="utf-8")
+        self.assertEqual(migrate.migrate(self.path), [])
+        self.assertEqual(self.path.read_text(encoding="utf-8"), after_first)
+
+    def test_a_setting_changed_back_afterwards_stays_changed(self):
+        """The record is what stops a migration, not the value."""
+        migrate.migrate(self.path)
+        lines = self.path.read_text(encoding="utf-8").splitlines(keepends=True)
+        migrate.set_option(lines, "processing", "dry_run", "true")
+        self.path.write_text("".join(lines), encoding="utf-8")
+        migrate.migrate(self.path)
+        self.assertEqual(self.value("processing", "dry_run"), "true")
+
+    def test_the_previous_file_is_kept(self):
+        migrate.migrate(self.path)
+        backup = self.path.with_name("config.ini.before-migration")
+        self.assertTrue(backup.is_file())
+        self.assertIn("dry_run = true", backup.read_text(encoding="utf-8"))
+
+    def test_every_untouched_setting_is_byte_identical(self):
+        before = OLD_CONFIG.splitlines()
+        migrate.migrate(self.path)
+        after = set(self.path.read_text(encoding="utf-8").splitlines())
+        changed = {"library_root = ~/media/library", "dry_run = true",
+                   "delete_orphans = false"}
+        for line in before:
+            if line in changed:
+                continue
+            self.assertIn(line, after, f"lost line: {line!r}")
+
+
+class TestTheRealExample(unittest.TestCase):
+    """Run against the file install.sh actually copies.
+
+    configparser cannot write a file like this without throwing away every
+    comment, and this file is mostly comments, so the line editor has to be
+    checked against the genuine article and not only a short sample.
+    """
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="ss-real-"))
+        self.path = self.root / "config.ini"
+        shutil.copy2(EXAMPLE, self.path)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_no_comment_is_lost(self):
+        before = EXAMPLE.read_text(encoding="utf-8").splitlines()
+        migrate.migrate(self.path)
+        after = self.path.read_text(encoding="utf-8").splitlines()
+        lost = [line for line in before
+                if line.startswith("#") and line not in after]
+        self.assertEqual(lost, [], "configparser-style comment loss")
+
+    def test_the_shipped_example_needs_no_migrating(self):
+        """It already holds the current defaults; a fresh install is done."""
+        notes = [n for n in migrate.migrate(self.path) if "->" in n]
+        self.assertEqual(notes, [])
+
+    def test_it_still_parses_afterwards(self):
+        from stream_server.config import Config
+        migrate.migrate(self.path)
+        cfg = Config(self.path)
+        self.assertTrue(cfg.single_root)
+        self.assertFalse(cfg.dry_run)
+
+
+class TestRespectingCustomValues(MigrateCase):
+    def _set(self, section, key, value):
+        lines = self.path.read_text(encoding="utf-8").splitlines(keepends=True)
+        migrate.set_option(lines, section, key, value)
+        self.path.write_text("".join(lines), encoding="utf-8")
+
+    def test_a_custom_path_is_left_alone(self):
+        self._set("paths", "library_root", "/mnt/usb/films")
+        migrate.migrate(self.path)
+        self.assertEqual(self.value("paths", "library_root"), "/mnt/usb/films")
+
+    def test_a_custom_path_does_not_block_the_other_changes(self):
+        self._set("paths", "library_root", "/mnt/usb/films")
+        migrate.migrate(self.path)
+        self.assertEqual(self.value("processing", "dry_run"), "false")
+
+    def test_a_setting_already_at_the_new_value_is_not_reported_as_changed(self):
+        self._set("processing", "dry_run", "false")
+        notes = migrate.migrate(self.path)
+        self.assertFalse([n for n in notes if "dry_run" in n and "->" in n])
+
+    def test_a_missing_config_is_not_an_error(self):
+        self.assertEqual(migrate.migrate(self.root / "nope.ini"), [])
+
+
+class TestMarkApplied(MigrateCase):
+    def test_marking_changes_no_settings(self):
+        before = self.path.read_text(encoding="utf-8")
+        migrate.mark_applied(self.path)
+        self.assertEqual(self.value("processing", "dry_run"), "true")
+        self.assertEqual(self.value("paths", "library_root"), "~/media/library")
+        self.assertNotEqual(self.path.read_text(encoding="utf-8"), before)
+
+    def test_a_marked_config_is_never_migrated(self):
+        migrate.mark_applied(self.path)
+        self.assertEqual(migrate.migrate(self.path), [])
+        self.assertEqual(self.value("processing", "dry_run"), "true")
+
+    def test_marking_twice_is_a_no_op(self):
+        migrate.mark_applied(self.path)
+        self.assertEqual(migrate.mark_applied(self.path), [])
+
+
+class TestSectionHandling(MigrateCase):
+    def test_a_key_is_only_matched_inside_its_own_section(self):
+        lines = ["[one]\n", "value = a\n", "[two]\n", "value = b\n"]
+        self.assertEqual(migrate.read_option(lines, "two", "value"), "b")
+        migrate.set_option(lines, "two", "value", "c")
+        self.assertEqual(lines, ["[one]\n", "value = a\n", "[two]\n", "value = c\n"])
+
+    def test_an_absent_key_is_reported_rather_than_invented(self):
+        lines = ["[one]\n", "value = a\n"]
+        self.assertIsNone(migrate.read_option(lines, "one", "missing"))
+        self.assertFalse(migrate.set_option(lines, "one", "missing", "x"))
+        self.assertEqual(lines, ["[one]\n", "value = a\n"])
+
+    def test_spacing_is_preserved(self):
+        lines = ["[one]\n", "  value   =   a\n"]
+        migrate.set_option(lines, "one", "value", "b")
+        self.assertEqual(lines[1], "  value   =   b\n")
