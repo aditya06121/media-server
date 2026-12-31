@@ -632,8 +632,20 @@
     $('btn-play').textContent = $('video').paused ? 'Play' : 'Pause';
   }
 
+  var lastPointerWake = 0;
+
+  function onPointerActivity() {
+    /* mousemove fires constantly; throttle it so we are not touching the DOM
+     * dozens of times a second on a Pi-served page. */
+    var now = Date.now();
+    if (now - lastPointerWake < 150) { return; }
+    lastPointerWake = now;
+    if (state.player) { showControls(); }
+  }
+
   function showControls() {
     $('controls').classList.remove('faded');
+    $('player').classList.remove('idle');
     scheduleHide();
   }
 
@@ -646,6 +658,7 @@
     player.hideTimer = setTimeout(function () {
       if (!$('panel').classList.contains('hidden')) { return; }
       $('controls').classList.add('faded');
+      $('player').classList.add('idle');
     }, HIDE_CONTROLS_MS);
   }
 
@@ -767,7 +780,7 @@
     data.tracks.forEach(function (track, index) {
       nodes.push(el('button', {
         cls: 'ctl', 'data-nav': '', tabindex: '0', type: 'button',
-        text: track.label || ('Track ' + (index + 1)),
+        text: trackLabel(track, index),
         on: {
           click: function () {
             ensureTracks(data.tracks);
@@ -775,7 +788,7 @@
               video.textTracks[i].mode = (i === index) ? 'showing' : 'disabled';
             }
             panelClose();
-            toast('Subtitles: ' + (track.label || 'track ' + (index + 1)));
+            toast('Subtitles: ' + trackLabel(track, index));
           }
         }
       }));
@@ -786,42 +799,125 @@
         cls: 'ctl', 'data-nav': '', tabindex: '0', type: 'button',
         text: 'Searching\u2026', disabled: 'disabled'
       }));
-    } else if (!data.tracks.length && data.subliminal) {
+    } else if (data.subliminal) {
       nodes.push(el('button', {
         cls: 'ctl primary', 'data-nav': '', tabindex: '0', type: 'button',
-        text: 'Search online',
-        on: {
-          click: function () {
-            var waiting = { tracks: [], skipped: data.skipped || [],
-                            pending: true, subliminal: true };
-            player.subsData = waiting;
-            renderSubsPanel(waiting);
-            api('/api/subs/fetch', { method: 'POST', body: { vid: player.vid } })
-              .then(function (result) {
-                if (state.player !== player) { return; }
-                result.subliminal = true;
-                player.subsData = result;
-                renderSubsPanel(result);
-                if (result.pending) { pollSubs(player, 0); }
-                else if (!result.tracks.length) { toast('No subtitles found online.'); }
-              })
-              .catch(function (err) { toast('Could not search: ' + err.message); });
-          }
-        }
+        text: data.tracks.length ? 'Find more\u2026' : 'Search online\u2026',
+        on: { click: function () { openSubsSearchPanel(data); } }
       }));
     }
 
-    var note = '';
+    panelOpen('Subtitles', nodes, subsNote(data));
+  }
+
+  function trackLabel(track, index) {
+    var label = track.label || ('Track ' + (index + 1));
+    var where = { external: 'file', embedded: 'in video', subliminal: 'downloaded' };
+    var origin = where[track.origin];
+    return origin ? label + '  (' + origin + ')' : label;
+  }
+
+  function subsNote(data) {
+    var parts = [];
     if (data.skipped && data.skipped.length) {
-      note = data.skipped.length + ' track(s) skipped: '
-        + data.skipped.map(function (s) { return s.reason || s.codec; }).join('; ');
+      parts.push(data.skipped.length + ' track(s) skipped: '
+        + data.skipped.map(function (s) { return s.reason || s.codec; }).join('; '));
     }
     if (!data.pending && !data.tracks.length && !data.subliminal) {
-      note = (note ? note + ' ' : '')
-        + 'No embedded track and no .srt beside the video. subliminal is not '
-        + 'installed, so there is nothing to download with.';
+      parts.push('No embedded track and no subtitle file beside the video. '
+        + 'subliminal is not installed, so there is nothing to download with.');
     }
-    panelOpen('Subtitles', nodes, note);
+    return parts.join(' ');
+  }
+
+  /* Second level: pick a language and a source, then search. */
+  function openSubsSearchPanel(data) {
+    var player = state.player;
+    var languages = data.languages && data.languages.length
+      ? data.languages : [data.default_language || 'en'];
+    var providers = data.providers || [];
+
+    if (player.subsLanguage === undefined || languages.indexOf(player.subsLanguage) === -1) {
+      player.subsLanguage = data.default_language || languages[0];
+    }
+    if (player.subsProvider === undefined) { player.subsProvider = ''; }
+
+    function draw() {
+      var nodes = [];
+
+      nodes.push(el('div', { cls: 'panelrow', text: 'Language' }));
+      languages.forEach(function (code) {
+        nodes.push(el('button', {
+          cls: 'ctl' + (code === player.subsLanguage ? ' primary' : ''),
+          'data-nav': '', tabindex: '0', type: 'button', text: code,
+          on: {
+            click: function () { player.subsLanguage = code; draw(); }
+          }
+        }));
+      });
+
+      if (providers.length) {
+        nodes.push(el('div', { cls: 'panelrow', text: 'Source' }));
+        nodes.push(el('button', {
+          cls: 'ctl' + (player.subsProvider === '' ? ' primary' : ''),
+          'data-nav': '', tabindex: '0', type: 'button', text: 'Best match',
+          on: { click: function () { player.subsProvider = ''; draw(); } }
+        }));
+        providers.forEach(function (name) {
+          nodes.push(el('button', {
+            cls: 'ctl' + (name === player.subsProvider ? ' primary' : ''),
+            'data-nav': '', tabindex: '0', type: 'button', text: name,
+            on: { click: function () { player.subsProvider = name; draw(); } }
+          }));
+        });
+      }
+
+      nodes.push(el('div', { cls: 'panelrow' }));
+      nodes.push(el('button', {
+        cls: 'ctl primary', 'data-nav': '', tabindex: '0', type: 'button',
+        text: 'Search ' + player.subsLanguage
+          + (player.subsProvider ? ' on ' + player.subsProvider : ''),
+        on: { click: function () { runSubsSearch(data); } }
+      }));
+      nodes.push(el('button', {
+        cls: 'ctl', 'data-nav': '', tabindex: '0', type: 'button', text: 'Back',
+        on: { click: function () { renderSubsPanel(player.subsData || data); } }
+      }));
+
+      panelOpen('Find subtitles', nodes,
+        'Each language and source combination is only searched once. '
+        + 'Results are added to the list, so you can try several and pick.');
+    }
+
+    draw();
+  }
+
+  function runSubsSearch(data) {
+    var player = state.player;
+    var body = { vid: player.vid, language: player.subsLanguage };
+    if (player.subsProvider) { body.providers = [player.subsProvider]; }
+
+    var waiting = {
+      tracks: (player.subsData && player.subsData.tracks) || data.tracks || [],
+      skipped: data.skipped || [], pending: true,
+      subliminal: true, providers: data.providers, languages: data.languages,
+      default_language: data.default_language
+    };
+    player.subsData = waiting;
+    renderSubsPanel(waiting);
+
+    api('/api/subs/fetch', { method: 'POST', body: body })
+      .then(function (result) {
+        if (state.player !== player) { return; }
+        player.subsData = result;
+        if (!$('panel').classList.contains('hidden')) { renderSubsPanel(result); }
+        if (result.pending) { pollSubs(player, 0); }
+        else if (!result.tracks.length) {
+          toast('Nothing found for ' + body.language
+            + (player.subsProvider ? ' on ' + player.subsProvider : '') + '.', 5000);
+        }
+      })
+      .catch(function (err) { toast('Could not search: ' + err.message); });
   }
 
   function ensureTracks(tracks) {
@@ -1016,6 +1112,20 @@
       } else if (key === 'Enter' || code === 13) {
         togglePlay(); event.stopPropagation(); event.preventDefault();
       }
+    }, false);
+
+    /* Any sign of life wakes the controls: mouse, touch or remote. */
+    var playerEl = $('player');
+    playerEl.addEventListener('mousemove', onPointerActivity, false);
+    playerEl.addEventListener('mousedown', onPointerActivity, false);
+    playerEl.addEventListener('wheel', onPointerActivity, false);
+    playerEl.addEventListener('touchstart', onPointerActivity, false);
+    playerEl.addEventListener('touchmove', onPointerActivity, false);
+
+    /* Clicking the picture itself toggles playback, as a player should. */
+    $('video').addEventListener('click', function () {
+      if (!$('controls').classList.contains('faded')) { togglePlay(); }
+      showControls();
     }, false);
 
     $('seekbar').addEventListener('click', function (event) {

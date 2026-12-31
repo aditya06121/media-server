@@ -54,7 +54,9 @@ DEFAULTS = {
         "posters": "true",
         "tmdb_api_key": "",
         "subliminal": "auto",
-        "subtitle_language": "eng",
+        "subtitle_language": "en",
+        "subtitle_languages": "en, hi, es, fr, de, pt-BR",
+        "subtitle_providers": "",
     },
     "audio_delay": {
         "max_variants": "2",
@@ -124,7 +126,12 @@ class Config:
         self.posters = self._bool("metadata", "posters")
         self.tmdb_api_key = self._str("metadata", "tmdb_api_key").strip()
         self.subliminal_mode = self._str("metadata", "subliminal").strip().lower()
-        self.subtitle_language = self._str("metadata", "subtitle_language").strip() or "eng"
+        self.subtitle_language = self._str("metadata", "subtitle_language").strip() or "en"
+        self.subtitle_languages = self._list("metadata", "subtitle_languages")
+        if self.subtitle_language not in self.subtitle_languages:
+            self.subtitle_languages.insert(0, self.subtitle_language)
+        # Empty means "whatever subliminal uses by default".
+        self.subtitle_providers = self._list("metadata", "subtitle_providers")
 
         # [audio_delay]
         self.max_variants = max(1, self._int("audio_delay", "max_variants"))
@@ -184,3 +191,12 @@ class Config:
 
     def _bool(self, section, key):
         return self._str(section, key).strip().lower() in _TRUE
+
+    def _list(self, section, key):
+        raw = self._str(section, key)
+        seen = []
+        for item in raw.replace("\n", ",").split(","):
+            item = item.strip()
+            if item and item not in seen:
+                seen.append(item)
+        return seen

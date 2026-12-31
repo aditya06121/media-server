@@ -1,5 +1,6 @@
 """Subtitle conversion and classification."""
 
+import os
 import shutil
 import tempfile
 import unittest
@@ -164,9 +165,42 @@ class TestSubliminalGate(unittest.TestCase):
         cfg = write_config(self.root, metadata={"subliminal": "off"})
         self.assertIsNone(subs.subliminal_available(cfg))
 
-    def test_download_returns_none_when_unavailable(self):
+    def test_download_returns_nothing_when_unavailable(self):
         cfg = write_config(self.root, metadata={"subliminal": "off"})
-        self.assertIsNone(subs.download_with_subliminal(self.root / "x.mkv", cfg))
+        self.assertEqual(subs.download_with_subliminal(self.root / "x.mkv", cfg), [])
+
+    def test_no_providers_offered_when_unavailable(self):
+        cfg = write_config(self.root, metadata={"subliminal": "off"})
+        self.assertEqual(subs.available_providers(cfg), [])
+
+
+class TestLanguageValidation(unittest.TestCase):
+    def test_accepts_real_codes(self):
+        for code in ("en", "eng", "hi", "pt-BR", "zh-Hans"):
+            self.assertTrue(subs.valid_language(code), code)
+
+    def test_rejects_anything_else(self):
+        for code in ("", None, "../etc/passwd", "en;rm -rf /", "e", "english-x" * 5,
+                     "../../..", "en en"):
+            self.assertFalse(subs.valid_language(code), repr(code))
+
+
+class TestProviderDiscovery(unittest.TestCase):
+    """Debian ships subliminal 2.2 and PyPI 2.8 with different provider
+    lists and flags, so the list is parsed from --help, never hardcoded."""
+
+    def test_parses_the_provider_list_from_help(self):
+        sample = ("Options: -l, --language LANGUAGE Language as IETF code "
+                  "-p, --provider [ALL|addic7ed|opensubtitles|podnapisi|tvsubtitles] "
+                  "Provider to use -d, --directory DIR Directory")
+        match = subs._PROVIDER_RE.search(sample)
+        self.assertIsNotNone(match)
+        names = [p for p in match.group(1).split("|") if p != "ALL"]
+        self.assertEqual(names, ["addic7ed", "opensubtitles", "podnapisi",
+                                 "tvsubtitles"])
+
+    def test_missing_provider_line_yields_no_providers(self):
+        self.assertIsNone(subs._PROVIDER_RE.search("Options: -l, --language LANGUAGE"))
 
 
 class TestCollect(unittest.TestCase):
@@ -292,3 +326,179 @@ class TestOnDemandService(unittest.TestCase):
         started = _time.monotonic()
         self.assertTrue(self.service.prefetch(vid))
         self.assertLess(_time.monotonic() - started, 2.0)
+
+
+STUB_SUBLIMINAL = r"""#!/usr/bin/env python3
+'''A stand-in for the subliminal CLI, so the download path can be tested
+without touching OpenSubtitles or the network.'''
+import sys, os
+from pathlib import Path
+
+HELP = (
+    "Usage: subliminal download [OPTIONS] PATH...\n"
+    "Options:\n"
+    "  -l, --language LANGUAGE  Language as IETF code\n"
+    "  -p, --provider [ALL|addic7ed|opensubtitles|podnapisi|tvsubtitles]\n"
+    "  -d, --directory DIR      Directory where to save subtitles\n"
+    "  -f, --force              Force download\n"
+)
+
+args = sys.argv[1:]
+if "--help" in args:
+    print(HELP)
+    sys.exit(0)
+
+lang, directory, providers, paths = "en", None, [], []
+i = 1
+while i < len(args):
+    a = args[i]
+    if a in ("-l", "--language"):
+        i += 1; lang = args[i]
+    elif a in ("-p", "--provider"):
+        i += 1; providers.append(args[i])
+    elif a in ("-d", "--directory"):
+        i += 1; directory = args[i]
+    elif a in ("-f", "--force"):
+        pass
+    else:
+        paths.append(a)
+    i += 1
+
+Path(os.environ["STUB_LOG"]).write_text(
+    f"lang={lang} providers={','.join(providers)} dir={bool(directory)}\n")
+
+if os.environ.get("STUB_FIND") == "0":
+    print("0 subtitle downloaded")
+    sys.exit(0)
+
+for p in paths:
+    stem = Path(p).stem
+    out = Path(directory or Path(p).parent) / f"{stem}.{lang}.srt"
+    out.write_text(
+        "1\n00:00:01,000 --> 00:00:02,000\nStub subtitle in " + lang + "\n",
+        encoding="utf-8")
+print("1 subtitle downloaded")
+"""
+
+
+class TestDownloadPath(unittest.TestCase):
+    """The whole download chain with a stubbed CLI: no network involved."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="ss-dl-"))
+        self.cfg = write_config(self.root, metadata={"subliminal": "auto"})
+        binary = self.cfg.state_dir / "venv" / "bin" / "subliminal"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.write_text(STUB_SUBLIMINAL, encoding="utf-8")
+        binary.chmod(0o755)
+        self.binary = binary
+        self.log = self.root / "stub.log"
+        os.environ["STUB_LOG"] = str(self.log)
+        os.environ.pop("STUB_FIND", None)
+        subs._HELP_CACHE.clear()
+
+        from stream_server.library import Library
+        self.lib = Library(self.cfg, resolver=None)
+        self.service = subs.Service(self.cfg, self.lib)
+
+    def tearDown(self):
+        os.environ.pop("STUB_LOG", None)
+        os.environ.pop("STUB_FIND", None)
+        subs._HELP_CACHE.clear()
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _video(self, name="Show.S01E01.mkv"):
+        from .fixtures import HAVE_FFMPEG, generate_video
+        if not HAVE_FFMPEG:
+            self.skipTest("ffmpeg needed")
+        path = self.cfg.library_root / name
+        generate_video(path, seconds=1)
+        self.lib.scan(resolve_online=False)
+        return path, next(iter(self.lib.all_items()))
+
+    def test_binary_is_discovered_in_the_state_venv(self):
+        self.assertEqual(subs.subliminal_available(self.cfg), str(self.binary))
+
+    def test_providers_come_from_the_cli_not_a_hardcoded_list(self):
+        self.assertEqual(subs.available_providers(self.cfg),
+                         ["addic7ed", "opensubtitles", "podnapisi", "tvsubtitles"])
+
+    def test_download_produces_a_usable_vtt_track(self):
+        path, vid = self._video()
+        result = self.service.ensure(vid, wait=30.0, allow_download=True,
+                                     language="en")
+        self.assertFalse(result["pending"])
+        self.assertEqual(len(result["tracks"]), 1)
+        track = result["tracks"][0]
+        self.assertEqual(track["origin"], "subliminal")
+        written = self.cfg.subtitle_dir / track["file"]
+        text = written.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("WEBVTT"))
+        self.assertIn("00:00:01.000 --> 00:00:02.000", text)
+
+    def test_language_and_provider_reach_the_cli(self):
+        path, vid = self._video()
+        self.service.ensure(vid, wait=30.0, allow_download=True,
+                            language="hi", providers=["opensubtitles"])
+        logged = self.log.read_text()
+        self.assertIn("lang=hi", logged)
+        self.assertIn("providers=opensubtitles", logged)
+        self.assertIn("dir=True", logged,
+                      "subtitles must go to a temp dir, not next to the video")
+
+    def test_media_folder_is_not_littered(self):
+        path, vid = self._video()
+        self.service.ensure(vid, wait=30.0, allow_download=True, language="en")
+        strays = [p.name for p in self.cfg.library_root.iterdir()
+                  if p.suffix.lower() in subs.SIDECAR_EXTS]
+        self.assertEqual(strays, [])
+
+    def test_staging_copies_are_cleaned_up(self):
+        path, vid = self._video()
+        self.service.ensure(vid, wait=30.0, allow_download=True, language="en")
+        leftovers = list(self.cfg.subtitle_dir.glob(".incoming-*"))
+        self.assertEqual(leftovers, [])
+
+    def test_results_accumulate_across_searches(self):
+        path, vid = self._video()
+        first = self.service.ensure(vid, wait=30.0, allow_download=True,
+                                    language="en")
+        second = self.service.ensure(vid, wait=30.0, allow_download=True,
+                                     language="hi")
+        self.assertEqual(len(first["tracks"]), 1)
+        self.assertEqual(len(second["tracks"]), 2,
+                         "a second search must add to the list, not replace it")
+        self.assertEqual(sorted(t["language"] for t in second["tracks"]),
+                         ["en", "hi"])
+        self.assertEqual(len({t["id"] for t in second["tracks"]}), 2)
+
+    def test_the_same_combination_is_not_searched_twice(self):
+        path, vid = self._video()
+        self.service.ensure(vid, wait=30.0, allow_download=True, language="en")
+        self.log.unlink()
+        self.service.ensure(vid, wait=30.0, allow_download=True, language="en")
+        self.assertFalse(self.log.exists(),
+                         "the CLI should not run again for a combination already tried")
+
+    def test_a_different_provider_is_a_new_combination(self):
+        path, vid = self._video()
+        self.service.ensure(vid, wait=30.0, allow_download=True, language="en")
+        self.log.unlink()
+        self.service.ensure(vid, wait=30.0, allow_download=True, language="en",
+                            providers=["podnapisi"])
+        self.assertTrue(self.log.exists())
+        self.assertIn("providers=podnapisi", self.log.read_text())
+
+    def test_finding_nothing_is_handled(self):
+        os.environ["STUB_FIND"] = "0"
+        path, vid = self._video()
+        result = self.service.ensure(vid, wait=30.0, allow_download=True,
+                                     language="en")
+        self.assertEqual(result["tracks"], [])
+        self.assertFalse(result["pending"])
+
+    def test_odd_language_never_reaches_the_cli(self):
+        path, vid = self._video()
+        out = subs.download_with_subliminal(path, self.cfg, language="../../etc")
+        self.assertEqual(out, [])
+        self.assertFalse(self.log.exists())

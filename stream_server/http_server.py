@@ -214,11 +214,24 @@ class Handler(BaseHTTPRequestHandler):
             vid = str(payload.get("vid", ""))
             if not _VID_RE.match(vid):
                 return self._error(HTTPStatus.BAD_REQUEST, "bad id")
+            language = payload.get("language")
+            if language is not None:
+                language = str(language)[:16]
+                if not subs.valid_language(language):
+                    return self._error(HTTPStatus.BAD_REQUEST, "bad language code")
+            # Only provider names this build of subliminal actually offers.
+            allowed = set(self.ctx.subs.options()["providers"])
+            raw = payload.get("providers") or []
+            if not isinstance(raw, list):
+                return self._error(HTTPStatus.BAD_REQUEST, "providers must be a list")
+            providers = [str(p)[:40] for p in raw[:8] if str(p) in allowed]
             # A download is network-bound, so give it a short head start and
             # let the page poll rather than holding the connection open.
-            result = self.ctx.subs.ensure(vid, wait=3.0, allow_download=True)
+            result = self.ctx.subs.ensure(vid, wait=3.0, allow_download=True,
+                                          language=language, providers=providers)
             if result is None:
                 return self._error(HTTPStatus.NOT_FOUND, "not found")
+            result.update(self.ctx.subs.options())
             return self._json(result, status=HTTPStatus.ACCEPTED)
         return self._error(HTTPStatus.NOT_FOUND, "not found")
 
@@ -378,7 +391,7 @@ class Handler(BaseHTTPRequestHandler):
         result = self.ctx.subs.ensure(vid, wait=8.0)
         if result is None:
             return self._error(HTTPStatus.NOT_FOUND, "not found")
-        result["subliminal"] = bool(getattr(self.ctx.pipeline, "subliminal_path", None))
+        result.update(self.ctx.subs.options())
         self._json(result)
 
     def _api_search(self, query):

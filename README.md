@@ -45,7 +45,9 @@ job runs at a time at the lowest CPU and IO priority, and video is sent with
 - **Subtitles** — embedded text tracks and `.srt` files beside the video are
   extracted to WebVTT *on demand, in the request itself*, off the processing
   queue, so opening the subtitle menu never waits behind a remux. The player
-  also warms the cache the moment it opens. Only a `subliminal` download, being
+  also warms the cache the moment it opens. In the menu you can pick the
+  **language** and the **source site**, and results stack up so you can try
+  several and choose between the files. Only the download itself, being
   network-bound, finishes in the background with the menu refreshing itself.
 - **Audio delay** — ±2 s per title, built by copying the video stream and
   shifting only the audio. Your place in the episode is kept.
@@ -160,6 +162,9 @@ version). The settings worth knowing:
 | `processing.flag_codecs` | hevc, av1, … | Remuxed and served, but labelled "may not play" |
 | `processing.quiet_seconds` | 120 | A file must be untouched this long first |
 | `metadata.tmdb_api_key` | empty | Needed for movie posters; series need no key |
+| `metadata.subtitle_language` | `en` | Default download language, IETF code |
+| `metadata.subtitle_languages` | en, hi, es… | Languages offered in the player menu |
+| `metadata.subtitle_providers` | empty | Restrict which subtitle sites are searched |
 | `server.max_streams` | 4 | Simultaneous video streams |
 | `audio_delay.max_variants` | 2 | Shifted copies kept (each is a full-size duplicate) |
 

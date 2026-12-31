@@ -17,7 +17,9 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
+import time
 from pathlib import Path
 
 from . import media
@@ -157,8 +159,15 @@ def convert_sidecar(src, dest_vtt, cfg):
     return dest_vtt
 
 
+_HELP_CACHE = {}
+_HELP_LOCK = threading.Lock()
+
+_PROVIDER_RE = re.compile(r"-p,\s*--provider\s*\[([^\]]+)\]")
+_LANG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$")
+
+
 def subliminal_available(cfg):
-    """Whether the subliminal CLI can be used at all.
+    """Path to the subliminal CLI, or None.
 
     The Debian package was removed from testing in 2025, so on trixie this may
     legitimately be absent.  The feature then self-disables.
@@ -174,45 +183,126 @@ def subliminal_available(cfg):
     return None
 
 
-def download_with_subliminal(video_path, cfg, timeout=180):
-    """Ask subliminal for a subtitle.  Returns a path or None."""
+def _help_text(cfg):
+    """`subliminal download --help`, read once and cached.
+
+    Flags and the provider list differ between 2.2 (Debian) and 2.8 (PyPI), so
+    capabilities are discovered rather than assumed.
+    """
     binary = subliminal_available(cfg)
     if not binary:
-        return None
-    language = cfg.subtitle_language or "eng"
-    cmd = [binary, "--opensubtitles-no-auth", "download", "-l", language, str(video_path)]
+        return ""
+    with _HELP_LOCK:
+        if binary in _HELP_CACHE:
+            return _HELP_CACHE[binary]
+    text = ""
     try:
         proc = subprocess.run(
-            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, timeout=timeout,
+            [binary, "download", "--help"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
         )
+        text = re.sub(r"\s+", " ", proc.stdout.decode("utf-8", "replace"))
     except (OSError, subprocess.TimeoutExpired) as exc:
-        log.info("subliminal failed for %s: %s", Path(video_path).name, exc)
-        return None
-    if proc.returncode != 0:
-        # Older/newer CLIs differ on flags; retry without the auth switch.
+        log.info("could not read subliminal help: %s", exc)
+    with _HELP_LOCK:
+        _HELP_CACHE[binary] = text
+    return text
+
+
+def _supports(cfg, flag):
+    return flag in _help_text(cfg)
+
+
+def available_providers(cfg):
+    """Providers this build of subliminal actually offers."""
+    match = _PROVIDER_RE.search(_help_text(cfg))
+    if not match:
+        return []
+    return [p.strip() for p in match.group(1).split("|")
+            if p.strip() and p.strip() != "ALL"]
+
+
+def valid_language(code):
+    return bool(code) and bool(_LANG_RE.match(str(code)))
+
+
+def download_with_subliminal(video_path, cfg, language=None, providers=None,
+                             timeout=240):
+    """Ask subliminal for subtitles.  Returns a list of downloaded file paths.
+
+    Files are written to a temporary directory via -d rather than next to the
+    video, so the media folders are never littered.
+    """
+    binary = subliminal_available(cfg)
+    if not binary:
+        return []
+    language = language or cfg.subtitle_language or "en"
+    if not valid_language(language):
+        log.warning("refusing odd subtitle language %r", language)
+        return []
+
+    known = set(available_providers(cfg))
+    chosen = [p for p in (providers or cfg.subtitle_providers) if p in known]
+
+    with tempfile.TemporaryDirectory(prefix="ss-subs-") as tmpdir:
+        cmd = [binary, "download", "-l", language]
+        for provider in chosen:
+            cmd += ["-p", provider]
+        if _supports(cfg, "--directory"):
+            cmd += ["-d", tmpdir]
+        # An existing sidecar or embedded track makes subliminal skip the
+        # video entirely; an explicit request from the UI must override that.
+        if _supports(cfg, "--force"):
+            cmd.append("-f")
+        cmd.append(str(video_path))
+
+        log.info("subliminal: %s lang=%s providers=%s",
+                 Path(video_path).name, language, chosen or "default")
         try:
             proc = subprocess.run(
-                [binary, "download", "-l", language, str(video_path)],
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, timeout=timeout,
+                cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, timeout=timeout,
             )
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-    if proc.returncode != 0:
-        log.info("subliminal found nothing for %s", Path(video_path).name)
-        return None
-    for sidecar in find_sidecars(video_path):
-        if sidecar["language"].lower() in _ENGLISH or sidecar["language"][:2] == language[:2]:
-            return sidecar["path"]
-    return None
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            log.info("subliminal failed for %s: %s", Path(video_path).name, exc)
+            return []
+
+        if proc.returncode != 0:
+            tail = proc.stdout.decode("utf-8", "replace").strip().splitlines()[-3:]
+            log.info("subliminal exited %s: %s", proc.returncode, " | ".join(tail))
+
+        found = []
+        for entry in sorted(Path(tmpdir).iterdir()):
+            if entry.is_file() and entry.suffix.lower() in SIDECAR_EXTS:
+                # Copy out before the temporary directory disappears.
+                keep = Path(cfg.subtitle_dir) / f".incoming-{entry.name}"
+                keep.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(entry, keep)
+                found.append(keep)
+
+        if not found:
+            # Older builds without -d write next to the video instead.
+            for sidecar in find_sidecars(video_path):
+                path = Path(sidecar["path"])
+                if abs(path.stat().st_mtime - time.time()) < timeout + 60:
+                    found.append(path)
+
+        if not found:
+            log.info("subliminal found nothing for %s", Path(video_path).name)
+        return found
 
 
-def collect(video_path, info, dest_dir, slug, cfg, allow_download=True):
+def collect(video_path, info, dest_dir, slug, cfg, allow_download=False):
     """Save every available subtitle for a video as WebVTT.
+
+    Local sources only - sidecars and embedded text tracks.  Downloading is
+    handled by Service, which needs a language and provider choice.
 
     Returns (tracks, skipped).  Each track is a dict with id, label, language
     and the on-disk vtt filename.  Called before any deletion decision.
+
+    allow_download is accepted and ignored; it is kept so existing callers do
+    not change meaning.
     """
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -254,26 +344,6 @@ def collect(video_path, info, dest_dir, slug, cfg, allow_download=True):
             "language": stream["language"], "file": name, "origin": "embedded",
         })
 
-    has_english = any(
-        t["language"].lower() in _ENGLISH
-        or t["language"][:2].lower() == (cfg.subtitle_language or "eng")[:2]
-        for t in tracks
-    )
-    if allow_download and not has_english and subliminal_available(cfg):
-        downloaded = download_with_subliminal(video_path, cfg)
-        if downloaded:
-            counter += 1
-            name = f"{slug}.dl{counter}.vtt"
-            try:
-                convert_sidecar(downloaded, dest_dir / name, cfg)
-                tracks.append({
-                    "id": f"dl{counter}", "label": "English (downloaded)",
-                    "language": cfg.subtitle_language, "file": name,
-                    "origin": "subliminal",
-                })
-            except (OSError, MediaError) as exc:
-                log.warning("downloaded subtitle unusable: %s", exc)
-
     return tracks, skipped
 
 
@@ -284,8 +354,12 @@ class Service:
     worker, so it could sit behind a whole episode remux.  This runs the work
     on its own small pool and lets the request wait a few seconds for it, so
     the common cases - a .srt beside the video, or an embedded text track -
-    come back in the very same response.  Only a subliminal download, which is
-    network-bound and may find nothing, is left to finish in the background.
+    come back in the very same response.  A subliminal download is slower, so
+    the page is given a pending flag and polls.
+
+    Downloads take a language and a provider list, and their results are
+    merged into the existing tracks rather than replacing them, so you can
+    stack several searches and pick between the results.
     """
 
     def __init__(self, cfg, lib, workers=2):
@@ -296,23 +370,37 @@ class Service:
         self._slots = threading.BoundedSemaphore(workers)
 
     # -- public ------------------------------------------------------------
-    def ensure(self, vid, wait=8.0, allow_download=False):
+    def options(self):
+        """What the UI may offer for a download."""
+        return {
+            "subliminal": bool(subliminal_available(self.cfg)),
+            "providers": available_providers(self.cfg),
+            "languages": list(self.cfg.subtitle_languages),
+            "default_language": self.cfg.subtitle_language,
+        }
+
+    def ensure(self, vid, wait=8.0, allow_download=False, language=None,
+               providers=None):
         """Return {tracks, skipped, pending} or None if the id is unknown."""
         record = self.lib.get(vid)
         if not record:
             return None
 
-        tracks = record.get("subtitles")
-        if tracks:
-            return self._result(tracks, record, pending=False)
-        if record.get("subs_checked") and not allow_download:
-            return self._result([], record, pending=False)
-        if allow_download and record.get("subs_download_tried"):
-            return self._result([], record, pending=False)
+        if not allow_download:
+            tracks = record.get("subtitles")
+            if tracks:
+                return self._result(tracks, record, pending=False)
+            if record.get("subs_checked"):
+                return self._result([], record, pending=False)
+        else:
+            if not self._may_download(record, language, providers):
+                return self._result(record.get("subtitles") or [], record,
+                                    pending=False)
 
-        event = self._start(vid, allow_download)
+        event = self._start(vid, allow_download, language, providers)
         if event is None:
-            return self._result([], record, pending=False)
+            return self._result(record.get("subtitles") or [], record,
+                                pending=False)
 
         finished = event.wait(max(0.0, wait))
         record = self.lib.get(vid) or {}
@@ -324,7 +412,17 @@ class Service:
         record = self.lib.get(vid)
         if not record or record.get("subtitles") or record.get("subs_checked"):
             return False
-        return self._start(vid, False) is not None
+        return self._start(vid, False, None, None) is not None
+
+    # -- internals ----------------------------------------------------------
+    @staticmethod
+    def _attempt_key(language, providers):
+        return f"{language or 'default'}:{','.join(sorted(providers or [])) or 'default'}"
+
+    def _may_download(self, record, language, providers):
+        """Each language/provider combination is only tried once."""
+        tried = record.get("subs_tried") or []
+        return self._attempt_key(language, providers) not in tried
 
     @staticmethod
     def _result(tracks, record, pending):
@@ -334,8 +432,7 @@ class Service:
             "pending": bool(pending),
         }
 
-    # -- internals ----------------------------------------------------------
-    def _start(self, vid, allow_download):
+    def _start(self, vid, allow_download, language, providers):
         with self._guard:
             existing = self._jobs.get(vid)
             if existing is not None:
@@ -347,30 +444,19 @@ class Service:
             event = threading.Event()
             self._jobs[vid] = event
             threading.Thread(
-                target=self._run, args=(vid, path, allow_download, event),
+                target=self._run,
+                args=(vid, path, allow_download, language, providers, event),
                 name=f"subs-{vid}", daemon=True,
             ).start()
             return event
 
-    def _run(self, vid, path, allow_download, event):
+    def _run(self, vid, path, allow_download, language, providers, event):
         try:
             with self._slots:
-                info = self._info_for(path)
-                tracks, skipped = collect(
-                    path, info, self.cfg.subtitle_dir, vid, self.cfg,
-                    allow_download=allow_download,
-                )
-                fields = {
-                    "subtitles": tracks,
-                    "subtitles_skipped": skipped,
-                    "subs_checked": True,
-                }
                 if allow_download:
-                    fields["subs_download_tried"] = True
-                self.lib.put(vid, fields)
-                log.info("subtitles for %s: %d track(s)%s",
-                         path.name, len(tracks),
-                         " (with download)" if allow_download else "")
+                    self._do_download(vid, path, language, providers)
+                else:
+                    self._do_local(vid, path)
         except Exception:                 # noqa: BLE001 - never kill the thread
             log.exception("on-demand subtitle collection failed for %s", path)
             self.lib.put(vid, subs_checked=True)
@@ -378,6 +464,68 @@ class Service:
             event.set()
             with self._guard:
                 self._jobs.pop(vid, None)
+
+    def _do_local(self, vid, path):
+        info = self._info_for(path)
+        tracks, skipped = collect(path, info, self.cfg.subtitle_dir, vid, self.cfg)
+        self.lib.put(vid, {
+            "subtitles": tracks,
+            "subtitles_skipped": skipped,
+            "subs_checked": True,
+        })
+        log.info("subtitles for %s: %d local track(s)", path.name, len(tracks))
+
+    def _do_download(self, vid, path, language, providers):
+        language = language or self.cfg.subtitle_language
+        files = download_with_subliminal(path, self.cfg, language=language,
+                                         providers=providers)
+
+        record = self.lib.get(vid) or {}
+        tracks = list(record.get("subtitles") or [])
+        existing_ids = {t.get("id") for t in tracks}
+        added = 0
+
+        for source in files:
+            index = 1
+            while f"dl{index}" in existing_ids:
+                index += 1
+            track_id = f"dl{index}"
+            name = f"{vid}.{track_id}.vtt"
+            try:
+                convert_sidecar(source, Path(self.cfg.subtitle_dir) / name, self.cfg)
+            except (OSError, MediaError) as exc:
+                log.warning("downloaded subtitle unusable: %s", exc)
+                continue
+            finally:
+                # The staged copy is only needed until it has been converted.
+                try:
+                    if Path(source).name.startswith(".incoming-"):
+                        Path(source).unlink()
+                except OSError:
+                    pass
+            label = language.upper()
+            if providers:
+                label += " - " + ", ".join(providers)
+            else:
+                label += " (downloaded)"
+            tracks.append({
+                "id": track_id, "label": label[:48], "language": language,
+                "file": name, "origin": "subliminal",
+                "providers": list(providers or []),
+            })
+            existing_ids.add(track_id)
+            added += 1
+
+        tried = list(record.get("subs_tried") or [])
+        key = self._attempt_key(language, providers)
+        if key not in tried:
+            tried.append(key)
+        self.lib.put(vid, {
+            "subtitles": tracks,
+            "subs_checked": True,
+            "subs_tried": tried,
+        })
+        log.info("subtitles for %s: %d downloaded (%s)", path.name, added, key)
 
     def _info_for(self, path):
         """Rebuild just enough MediaInfo from the probe cache to avoid a
