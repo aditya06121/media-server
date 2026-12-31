@@ -1091,3 +1091,52 @@ class TestSpaceDoesNotBlockTheQueue(PipelineCase):
         self.assertEqual(entry["status"], "pending",
                          "waiting for room is not a failure")
         self.assertGreater(entry.get("blocked_until") or 0, 0)
+
+
+class TestVanishedButConverted(PipelineCase):
+    """A source that is gone because it was converted is not a failure.
+
+    The same file can sit in two groups - a torrent group and an orphan group
+    registered after the torrent was removed.  Whichever runs first has its
+    original cleaned up, and the other group then finds the file missing.
+    Calling that a failure retires the whole group as broken and reports 15
+    converted episodes as 3 failures.
+    """
+
+    overrides = {"processing": {"dry_run": "false", "delete_orphans": "true"}}
+
+    def test_it_counts_as_done_not_failed(self):
+        path = self.cfg.download_root / "Show.S01E01.WEB-DL.mkv"
+        generate_video(path, seconds=1)
+        self.pipeline._discover()
+        job = self.pipeline._next_pending()
+        self.pipeline._process_file(*job)
+
+        # A second group holding the same file, whose original is now gone.
+        self.pipeline._register_group(
+            group_id="torrent:other", kind="torrent", name="other",
+            torrent_hash="f" * 40, files=[str(path)])
+        with self.pipeline.state.mutate() as data:
+            data["groups"]["torrent:other"]["files"][str(path)] = {
+                "status": "pending"}
+        if path.exists():
+            path.unlink()
+
+        self.pipeline._process_file("torrent:other", str(path))
+
+        with self.pipeline.state.mutate() as data:
+            entry = data["groups"]["torrent:other"]["files"][str(path)]
+        self.assertEqual(entry["status"], "done",
+                         "converted work was reported as a failure")
+        self.assertEqual(entry.get("reason"), "already converted")
+
+    def test_a_genuinely_missing_file_still_fails(self):
+        self.pipeline._register_group(
+            group_id="orphan:ghost", kind="orphan", name="ghost",
+            torrent_hash=None,
+            files=[str(self.cfg.download_root / "never-existed.mkv")])
+        path = str(self.cfg.download_root / "never-existed.mkv")
+        self.pipeline._process_file("orphan:ghost", path)
+        with self.pipeline.state.mutate() as data:
+            entry = data["groups"]["orphan:ghost"]["files"][path]
+        self.assertEqual(entry["status"], "failed")

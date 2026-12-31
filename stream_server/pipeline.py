@@ -358,6 +358,24 @@ class Pipeline(threading.Thread):
                 "at": time.time(),
             }
 
+    def _recorded_output(self, path):
+        """The output recorded for this path, if it is still on disk.
+
+        Unlike _already_done this does not compare the source's size and
+        mtime, because it is for the case where the source is gone and has
+        neither.
+        """
+        try:
+            key = os.path.realpath(str(path))
+        except OSError:
+            key = str(path)
+        with self.state.mutate() as data:
+            entry = (data.get("done") or {}).get(key)
+        output = (entry or {}).get("output")
+        if output and os.path.exists(output):
+            return output
+        return None
+
     def _already_done(self, path):
         """The output this file was already converted into, or None.
 
@@ -482,6 +500,18 @@ class Pipeline(threading.Thread):
     def _process_file(self, group_id, source_path):
         source = Path(source_path)
         if not source.is_file():
+            # Gone, but already converted: the same file can be queued in two
+            # groups, and whichever ran first had its original cleaned up.
+            # Calling that a failure retires the whole group as broken and
+            # reports work that in fact succeeded as work that did not.
+            settled = self._recorded_output(source_path)
+            if settled:
+                self._set_file(group_id, source_path, status=FILE_DONE,
+                               output=settled,
+                               out_vid=self.lib.vid_for(settled),
+                               reason="already converted", blocked_until=0)
+                log.info("%s was already converted and cleaned up", source.name)
+                return
             log.info("%s vanished before processing", source.name)
             self._set_file(group_id, source_path, status=FILE_FAILED, reason="source vanished")
             return
