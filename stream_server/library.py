@@ -305,6 +305,113 @@ class Library:
         self.index.flush(force=True)
         return len(seen)
 
+    def related_vids(self, vid):
+        """A title's own record plus any record it superseded.
+
+        An episode normally has two records: the source that was processed and
+        the library file that replaced it.  The grid only ever shows the
+        second, so deleting "the episode" has to take both - otherwise the
+        source reappears as unprocessed and is converted all over again.
+        """
+        with self.index.mutate() as data:
+            items = data["items"]
+            if vid not in items:
+                return []
+            found = [vid]
+            for other, record in items.items():
+                if other != vid and record.get("replaced_by") == vid:
+                    found.append(other)
+        return found
+
+    def delete(self, vid):
+        """Delete a title's files and forget it.
+
+        Returns (paths removed, bytes reclaimed).  Every path is re-validated
+        against the media roots before it is touched, so a tampered index
+        cannot be used to reach outside them, and a path that fails that check
+        is left alone rather than being guessed at.
+        """
+        removed = []
+        freed = 0
+        directories = set()
+
+        for related in self.related_vids(vid):
+            record = self.get(related) or {}
+
+            for key in ("path", "variant_path"):
+                target = record.get(key)
+                if not target:
+                    continue
+                # A variant lives outside the media roots, in the cache, so it
+                # is checked against its own directory instead.
+                if key == "variant_path":
+                    path = self._inside(target, self.cfg.variant_dir)
+                else:
+                    path = self.safe_path(target)
+                if path is None or not path.is_file():
+                    continue
+                try:
+                    size = path.stat().st_size
+                    path.unlink()
+                except OSError as exc:
+                    log.error("could not delete %s: %s", path, exc)
+                    continue
+                freed += size
+                removed.append(str(path))
+                directories.add(path.parent)
+                self.forget_probe(path)
+
+            for track in record.get("subtitles") or []:
+                name = str(track.get("file") or "")
+                if not name or "/" in name or "\\" in name:
+                    continue
+                path = self._inside(Path(self.cfg.subtitle_dir) / name,
+                                    self.cfg.subtitle_dir)
+                if path is None or not path.is_file():
+                    continue
+                try:
+                    path.unlink()
+                except OSError as exc:
+                    log.warning("could not delete subtitle %s: %s", path, exc)
+                    continue
+                removed.append(str(path))
+
+            with self.index.mutate() as data:
+                data["items"].pop(related, None)
+
+        self.index.flush(force=True)
+        self._prune_empty_dirs(directories)
+        if removed:
+            log.warning("deleted %d file(s) on request, reclaimed %d bytes: %s",
+                        len(removed), freed, ", ".join(removed[:4]))
+        return removed, freed
+
+    def _inside(self, candidate, directory):
+        """Resolve candidate and return it only if it really sits in directory."""
+        try:
+            resolved = Path(os.path.realpath(str(candidate)))
+            resolved.relative_to(Path(os.path.realpath(str(directory))))
+        except (OSError, ValueError):
+            return None
+        return resolved
+
+    def _prune_empty_dirs(self, directories):
+        """Remove directories left empty, never climbing past a media root."""
+        roots = {Path(os.path.realpath(str(root))) for root in self.cfg.media_roots}
+        for directory in directories:
+            current = Path(os.path.realpath(str(directory)))
+            while current not in roots:
+                if not any(root in current.parents for root in roots):
+                    break
+                try:
+                    if any(current.iterdir()):
+                        break
+                    current.rmdir()
+                except OSError:
+                    break
+                log.info("removed empty directory %s", current)
+                current = current.parent
+
     def clear_stale_processing(self):
         """Reset records left mid-flight when the process stopped.
 

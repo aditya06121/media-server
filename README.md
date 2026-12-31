@@ -56,6 +56,11 @@ job runs at a time at the lowest CPU and IO priority, and video is sent with
 - **Audio delay** — ±2 s per title, built by copying the video stream and
   shifting only the audio. Your place in the episode is kept. Delay and track
   choice share one file, so they can be used together.
+- **Delete from the UI** — an episode, a season, or a whole series. Takes the
+  video file, its variant, its subtitles and your saved position, and takes
+  the original along with the library copy so the episode does not simply get
+  converted again. Behind a confirmation dialog that focuses Cancel first and
+  traps the remote inside itself, because it cannot be undone.
 - **Status per title** — processing, ready, may not play, failed.
 - **Processing** — polls qBittorrent every 30 s, remuxes to MP4 with
   `+faststart`, verifies with ffprobe, and only then removes the torrent and
@@ -412,6 +417,16 @@ Honest list — all of these need the real hardware:
   realistically gives 10–25 Mbit/s. An 8–12 Mbit/s WEB-DL plays fine; a
   25 Mbit/s BluRay remux will stutter. Since the video is never transcoded,
   that is a source-selection rule, not something the code can fix.
+- **Deleting from the UI ignores `dry_run`.** That setting exists so the
+  automatic pipeline cannot delete originals unattended. Pressing Delete and
+  then confirming it is not unattended, and quietly doing nothing would be
+  worse than doing it. If you want the button to be harmless, there isn't a
+  setting for that — don't press it.
+- **Nothing rescans on a timer.** The library is indexed when the service
+  starts and whenever something asks for a rescan. Delete a file from a shell
+  and it stays in the grid, unplayable, until a restart or a rescan. Deleting
+  through the UI updates the index directly, so this only bites files removed
+  behind the server's back.
 - **Switching audio track rewrites the file.** A browser is supposed to switch
   audio tracks with `HTMLMediaElement.audioTracks`, which Chromium does not
   implement — and Chromium is what both the Fire TV's Silk and desktop Chrome

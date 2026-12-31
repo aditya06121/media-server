@@ -16,6 +16,7 @@
   --ok: #4fd08a;
   --warn: #ffbe4d;
   --bad: #ff6b6b;
+  --danger: #d9443c;
   --focus: #ffd34d;
   --safe-x: 4vw;
   --safe-y: 3vh;
@@ -405,4 +406,59 @@ video::cue {
 @media (prefers-reduced-motion: reduce) {
   .tile, #controls { transition: none; }
   .spin { animation-duration: 2s; }
+}
+
+
+/* Confirmation dialog, used for deleting. Deliberately heavy: it is the only
+   thing in the UI that destroys anything. */
+#modal {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0,0,0,0.72);
+  padding: 1rem;
+}
+#modal.hidden { display: none; }
+#modal .box {
+  background: #161a21;
+  border: 2px solid var(--danger);
+  border-radius: var(--radius);
+  padding: 1.3rem 1.4rem;
+  max-width: 540px;
+  width: 100%;
+}
+#modal h3 { margin: 0 0 0.6rem; font-size: 1.15rem; }
+#modal .msg { color: var(--muted); line-height: 1.5; margin-bottom: 1.1rem; }
+#modal .msg strong { color: #fff; }
+#modal .acts { display: flex; gap: 0.6rem; flex-wrap: wrap; }
+.ctl.danger, .btn.danger {
+  background: var(--danger);
+  color: #fff;
+  border-color: var(--danger);
+}
+.epitem .del, .seasonbar .del { margin-left: auto; }
+
+
+/* An episode row is a play button plus its own delete button. */
+.eprow { display: flex; gap: 0.5rem; align-items: stretch; }
+.eprow .epitem { flex: 1 1 auto; min-width: 0; }
+.eprow .del { flex: 0 0 auto; }
+.btn.del {
+  background: transparent;
+  border: 2px solid rgba(217,68,60,0.55);
+  color: #ff9b94;
+}
+.btn.del:focus { outline: 4px solid var(--focus); }
+/* Set apart from the episode list so arrowing down from the last episode does
+   not arrive on a delete-everything button without warning. */
+.dangerrow {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin: 2.2rem 0 1rem;
+  padding-top: 1.1rem;
+  border-top: 1px solid rgba(255,255,255,0.08);
 }

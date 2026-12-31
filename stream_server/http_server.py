@@ -22,7 +22,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from . import posters, subs
+from . import media, posters, subs
 from .library import STATUS_READY
 from .parse import normalize_key
 
@@ -253,6 +253,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._post_audio_delay(payload)
         if path == "/api/audio-track":
             return self._post_audio_track(payload)
+        if path == "/api/delete":
+            return self._post_delete(payload)
         if path == "/api/override":
             return self._post_override(payload)
         if path == "/api/rescan":
@@ -536,6 +538,56 @@ class Handler(BaseHTTPRequestHandler):
         self.ctx.pipeline.request_audio_track(vid, track)
         self._json({"ok": True, "queued": True, "track": track},
                    status=HTTPStatus.ACCEPTED)
+
+    def _post_delete(self, payload):
+        """Delete the titles whose ids were given.
+
+        The client sends an explicit list of ids rather than a series key or a
+        season number: deleting is the one thing here that cannot be undone,
+        so the server removes exactly what it was named and never works out
+        for itself what a request was supposed to match.
+
+        dry_run deliberately does not apply.  It exists so the automatic
+        pipeline cannot eat originals unattended; this is someone pressing
+        delete and then confirming it, and silently doing nothing would be
+        worse than doing it.
+        """
+        raw = payload.get("vids")
+        if isinstance(raw, str):
+            raw = [raw]
+        if not isinstance(raw, list) or not raw:
+            return self._error(HTTPStatus.BAD_REQUEST, "expected vids")
+        if len(raw) > 500:
+            return self._error(HTTPStatus.BAD_REQUEST, "too many ids at once")
+
+        vids = []
+        for entry in raw:
+            vid = str(entry)
+            if not _VID_RE.match(vid):
+                return self._error(HTTPStatus.BAD_REQUEST, f"bad id {vid!r}")
+            if self.ctx.lib.get(vid):
+                vids.append(vid)
+        if not vids:
+            return self._error(HTTPStatus.NOT_FOUND, "nothing to delete")
+
+        files = 0
+        freed = 0
+        for vid in vids:
+            # Re-checked each time round: one id can take another's record
+            # with it, and deleting a record twice is not an error worth
+            # raising but is worth not counting twice.
+            if not self.ctx.lib.get(vid):
+                continue
+            related = self.ctx.lib.related_vids(vid)
+            removed, bytes_freed = self.ctx.lib.delete(vid)
+            files += len(removed)
+            freed += bytes_freed
+            with self.ctx.progress.mutate() as data:
+                for gone in related:
+                    data.pop(gone, None)
+        self.ctx.progress.flush(force=True)
+        self._json({"ok": True, "titles": len(vids), "files": files,
+                    "freed": freed, "freed_text": media.human_bytes(freed)})
 
     def _post_override(self, payload):
         vid = str(payload.get("vid", ""))

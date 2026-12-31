@@ -19,6 +19,7 @@
     tab: 'home',
     route: { name: 'home' },
     player: null,
+    modal: false,
     statusTimer: null
   };
 
@@ -316,6 +317,100 @@
     setView(nodes);
   }
 
+  /* ---------------- deleting ---------------- */
+
+  /* Cancel is created first and focused first on purpose: on a remote, Enter
+   * is the key people press to dismiss things, and this dialog is the only
+   * place in the UI where that would destroy a file. */
+  function confirmDelete(heading, message, actionLabel, onConfirm) {
+    var modal = $('modal');
+    while (modal.firstChild) { modal.removeChild(modal.firstChild); }
+
+    var cancel = el('button', {
+      cls: 'ctl', 'data-nav': '', tabindex: '0', type: 'button', text: 'Cancel',
+      on: { click: closeModal }
+    });
+    var confirm = el('button', {
+      cls: 'ctl danger', 'data-nav': '', tabindex: '0', type: 'button',
+      text: actionLabel,
+      on: { click: function () { closeModal(); onConfirm(); } }
+    });
+
+    modal.appendChild(el('div', { cls: 'box' }, [
+      el('h3', { text: heading }),
+      el('div', { cls: 'msg' }, message),
+      el('div', { cls: 'acts' }, [cancel, confirm])
+    ]));
+    modal.classList.remove('hidden');
+    state.modal = true;
+    window.Nav.trap(modal);
+    setTimeout(function () { cancel.focus(); }, 30);
+  }
+
+  function closeModal() {
+    var modal = $('modal');
+    modal.classList.add('hidden');
+    while (modal.firstChild) { modal.removeChild(modal.firstChild); }
+    state.modal = false;
+    window.Nav.trap(null);
+  }
+
+  function deleteVids(vids, what) {
+    toast('Deleting ' + what + '\u2026', 4000);
+    api('/api/delete', { method: 'POST', body: { vids: vids } })
+      .then(function (result) {
+        toast('Deleted ' + what + ' \u2014 ' + result.files + ' file'
+          + (result.files === 1 ? '' : 's') + ', ' + result.freed_text + ' freed', 6000);
+        refresh();
+      })
+      .catch(function (err) { toast('Could not delete: ' + err.message, 6000); });
+  }
+
+  /* The wording spells out that the file goes, not just the listing: the
+   * library copy is usually the only copy left once the original has been
+   * cleaned up. */
+  function askDeleteEpisode(episode, label) {
+    confirmDelete('Delete this episode?', [
+      el('span', { text: 'This permanently deletes the video file for ' }),
+      el('strong', { text: label }),
+      el('span', { text: ', along with its subtitles and your saved position. '
+        + 'It cannot be undone, and there is nothing to re-download it from.' })
+    ], 'Delete episode', function () {
+      deleteVids([episode.vid], label);
+    });
+  }
+
+  function askDeleteSeason(series, season) {
+    var vids = season.episodes.map(function (episode) { return episode.vid; });
+    var name = series.title + ' season ' + season.season;
+    confirmDelete('Delete this whole season?', [
+      el('span', { text: 'This permanently deletes all ' }),
+      el('strong', { text: vids.length + ' episode' + (vids.length === 1 ? '' : 's') }),
+      el('span', { text: ' of ' }),
+      el('strong', { text: name }),
+      el('span', { text: '. The video files go, not just the listing. It cannot be undone.' })
+    ], 'Delete ' + vids.length + ' episodes', function () {
+      deleteVids(vids, name);
+    });
+  }
+
+  function askDeleteSeries(series) {
+    var vids = [];
+    series.seasons.forEach(function (season) {
+      season.episodes.forEach(function (episode) { vids.push(episode.vid); });
+    });
+    confirmDelete('Delete the entire series?', [
+      el('span', { text: 'This permanently deletes all ' }),
+      el('strong', { text: vids.length + ' episode' + (vids.length === 1 ? '' : 's') }),
+      el('span', { text: ' of ' }),
+      el('strong', { text: series.title }),
+      el('span', { text: ' across every season. The video files go, not just the '
+        + 'listing. It cannot be undone.' })
+    ], 'Delete all ' + vids.length + ' episodes', function () {
+      deleteVids(vids, series.title);
+    });
+  }
+
   function renderSeries(key) {
     setTab('series');
     var series = null;
@@ -339,15 +434,27 @@
           var tag = 'S' + (season.season < 10 ? '0' : '') + season.season
             + 'E' + (episode.episode < 10 ? '0' : '') + episode.episode
             + (episode.episode_end ? '-' + episode.episode_end : '');
-          listHost.appendChild(el('button', {
-            cls: 'epitem', 'data-nav': '', tabindex: '0', type: 'button',
-            on: { click: function () { location.hash = '#/play/' + episode.vid; } }
-          }, [
-            el('span', { cls: 'num', text: tag }),
-            el('span', { cls: 'name', text: label }),
-            badge(episode.status),
-            el('span', { cls: 'dur', text: episode.duration ? fmtTime(episode.duration) : '' })
-          ]));
+          var row = el('div', { cls: 'eprow' }, [
+            el('button', {
+              cls: 'epitem', 'data-nav': '', tabindex: '0', type: 'button',
+              on: { click: function () { location.hash = '#/play/' + episode.vid; } }
+            }, [
+              el('span', { cls: 'num', text: tag }),
+              el('span', { cls: 'name', text: label }),
+              badge(episode.status),
+              el('span', { cls: 'dur', text: episode.duration ? fmtTime(episode.duration) : '' })
+            ]),
+            el('button', {
+              cls: 'btn del', 'data-nav': '', tabindex: '0', type: 'button',
+              text: 'Delete', title: 'Delete ' + tag,
+              on: {
+                click: function () {
+                  askDeleteEpisode(episode, series.title + ' ' + tag);
+                }
+              }
+            })
+          ]);
+          listHost.appendChild(row);
         }(season.episodes[i]));
       }
     }
@@ -373,6 +480,25 @@
 
     drawSeason();
 
+    /* Kept out of the season bar's own row so that arrowing along the seasons
+     * never lands on a delete button by accident. */
+    var dangerRow = el('div', { cls: 'dangerrow' }, [
+      el('button', {
+        cls: 'btn del', 'data-nav': '', tabindex: '0', type: 'button',
+        text: 'Delete this season',
+        on: {
+          click: function () {
+            askDeleteSeason(series, series.seasons[seasonIndex]);
+          }
+        }
+      }),
+      el('button', {
+        cls: 'btn del', 'data-nav': '', tabindex: '0', type: 'button',
+        text: 'Delete whole series',
+        on: { click: function () { askDeleteSeries(series); } }
+      })
+    ]);
+
     setView([
       el('div', { cls: 'detail' }, [
         el('div', { cls: 'poster' }, [
@@ -392,7 +518,8 @@
         ])
       ]),
       el('div', { cls: 'seasonbar' }, seasonButtons),
-      listHost
+      listHost,
+      dangerRow
     ]);
   }
 
@@ -1291,6 +1418,7 @@
 
     /* Any remote key wakes the controls up. */
     window.Nav.onKey = function (action) {
+      if (state.modal) { return false; }
       if (!state.player) { return false; }
       showControls();
       if (action === 'enter' && document.activeElement === document.body) {
@@ -1301,6 +1429,7 @@
     };
 
     window.Nav.onBack = function () {
+      if (state.modal) { closeModal(); return true; }
       if (state.player && !$('panel').classList.contains('hidden')) {
         panelClose();
         window.Nav.focusFirst($('buttons'));

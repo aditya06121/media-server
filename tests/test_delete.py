@@ -1,0 +1,278 @@
+"""Deleting a title from the UI.
+
+This is the second piece of destructive code in the project, and unlike the
+pipeline's cleanup it runs the moment someone presses a button, so the checks
+here are about blast radius: that it takes everything belonging to the title,
+nothing belonging to anything else, and nothing outside the roots it is
+allowed to touch.
+"""
+
+import http.client
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from stream_server.library import Library
+
+from .fixtures import HAVE_FFMPEG, generate_video, write_config, write_srt
+
+
+class DeleteCase(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="ss-del-"))
+        self.cfg = write_config(self.root)
+        self.lib = Library(self.cfg, resolver=None)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _title(self, vid="a" * 12, name="Show - S01E01.mp4", root="library"):
+        base = self.cfg.library_root if root == "library" else self.cfg.download_root
+        path = base / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * 2048)
+        self.lib.put(vid, {
+            "root": root, "path": str(path), "rel": name, "filename": name,
+            "kind": "series", "title": "Show", "series_title": "Show",
+            "season": 1, "episode": 1, "status": "ready", "size": 2048,
+        })
+        return path
+
+
+class TestDeleteOneTitle(DeleteCase):
+    def test_the_file_and_the_record_both_go(self):
+        path = self._title()
+        removed, freed = self.lib.delete("a" * 12)
+        self.assertFalse(path.exists())
+        self.assertEqual(removed, [str(path)])
+        self.assertEqual(freed, 2048)
+        self.assertIsNone(self.lib.get("a" * 12))
+
+    def test_the_superseded_source_goes_too(self):
+        """Otherwise the source reappears as unprocessed and is converted
+        all over again, which is the opposite of what delete means."""
+        output = self._title("a" * 12)
+        source = self.cfg.download_root / "torrent" / "Show.S01E01.mkv"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(b"y" * 4096)
+        self.lib.put("b" * 12, {
+            "root": "downloads", "path": str(source), "rel": "torrent/Show.S01E01.mkv",
+            "filename": "Show.S01E01.mkv", "status": "source",
+            "replaced_by": "a" * 12, "size": 4096,
+        })
+        self.assertCountEqual(self.lib.related_vids("a" * 12), ["a" * 12, "b" * 12])
+
+        removed, freed = self.lib.delete("a" * 12)
+        self.assertFalse(output.exists())
+        self.assertFalse(source.exists(), "the original was left behind")
+        self.assertEqual(freed, 2048 + 4096)
+        self.assertIsNone(self.lib.get("b" * 12))
+
+    def test_an_unrelated_title_is_untouched(self):
+        keep = self._title("c" * 12, "Show - S01E02.mp4")
+        self._title("a" * 12)
+        self.lib.delete("a" * 12)
+        self.assertTrue(keep.exists())
+        self.assertIsNotNone(self.lib.get("c" * 12))
+
+    def test_the_variant_goes_with_it(self):
+        self._title()
+        variant = self.cfg.variant_dir / "aaaaaaaaaaaa.a1.+0ms.mp4"
+        variant.parent.mkdir(parents=True, exist_ok=True)
+        variant.write_bytes(b"v" * 512)
+        self.lib.put("a" * 12, variant_path=str(variant), play_path=str(variant))
+        removed, _ = self.lib.delete("a" * 12)
+        self.assertFalse(variant.exists())
+        self.assertIn(str(variant), removed)
+
+    def test_subtitles_go_with_it(self):
+        self._title()
+        self.cfg.subtitle_dir.mkdir(parents=True, exist_ok=True)
+        track = self.cfg.subtitle_dir / "aaaaaaaaaaaa.dl1.vtt"
+        track.write_text("WEBVTT\n\n", encoding="utf-8")
+        other = self.cfg.subtitle_dir / "somebodyelse.dl1.vtt"
+        other.write_text("WEBVTT\n\n", encoding="utf-8")
+        self.lib.put("a" * 12, subtitles=[
+            {"id": "dl1", "label": "EN", "file": "aaaaaaaaaaaa.dl1.vtt"},
+        ])
+        self.lib.delete("a" * 12)
+        self.assertFalse(track.exists())
+        self.assertTrue(other.exists(), "another title's subtitle was deleted")
+
+    def test_deleting_something_unknown_does_nothing(self):
+        self.assertEqual(self.lib.delete("f" * 12), ([], 0))
+        self.assertEqual(self.lib.related_vids("f" * 12), [])
+
+
+class TestDeleteStaysInBounds(DeleteCase):
+    """The index is a file on disk; it is not treated as trustworthy input."""
+
+    def test_a_path_outside_the_media_roots_is_refused(self):
+        outside = self.root / "not-media" / "precious.mp4"
+        outside.parent.mkdir(parents=True, exist_ok=True)
+        outside.write_bytes(b"keep me")
+        self.lib.put("a" * 12, {
+            "root": "library", "path": str(outside), "rel": "precious.mp4",
+            "filename": "precious.mp4", "status": "ready",
+        })
+        removed, freed = self.lib.delete("a" * 12)
+        self.assertTrue(outside.exists(), "deleted a file outside the media roots")
+        self.assertEqual(removed, [])
+        self.assertEqual(freed, 0)
+        # The record still goes: it is the file that is protected, not the row.
+        self.assertIsNone(self.lib.get("a" * 12))
+
+    def test_a_traversing_path_is_refused(self):
+        outside = self.root / "escape.mp4"
+        outside.write_bytes(b"keep me")
+        self.lib.put("a" * 12, {
+            "root": "library",
+            "path": str(self.cfg.library_root / ".." / "escape.mp4"),
+            "rel": "escape.mp4", "filename": "escape.mp4", "status": "ready",
+        })
+        self.lib.delete("a" * 12)
+        self.assertTrue(outside.exists())
+
+    def test_a_variant_path_outside_the_variant_dir_is_refused(self):
+        kept = self._title("c" * 12, "Show - S01E02.mp4")
+        self._title("a" * 12)
+        # Pointing one title's variant at another title's video file.
+        self.lib.put("a" * 12, variant_path=str(kept))
+        self.lib.delete("a" * 12)
+        self.assertTrue(kept.exists(), "a variant path reached outside its directory")
+
+    def test_a_subtitle_name_cannot_contain_a_path(self):
+        self._title()
+        outside = self.root / "secret.vtt"
+        outside.write_text("x", encoding="utf-8")
+        self.lib.put("a" * 12, subtitles=[{"id": "x", "file": "../../secret.vtt"}])
+        self.lib.delete("a" * 12)
+        self.assertTrue(outside.exists())
+
+    def test_posters_are_left_alone(self):
+        """The poster cache is shared and keyed by title, not by file."""
+        self._title()
+        self.cfg.poster_dir.mkdir(parents=True, exist_ok=True)
+        poster = self.cfg.poster_dir / "show.jpg"
+        poster.write_bytes(b"jpeg")
+        self.lib.put("a" * 12, poster="show.jpg")
+        self.lib.delete("a" * 12)
+        self.assertTrue(poster.exists())
+
+
+class TestEmptyDirectories(DeleteCase):
+    def test_an_emptied_directory_is_removed(self):
+        path = self._title("a" * 12, "Show/Season 1/Show - S01E01.mp4")
+        season = path.parent
+        self.lib.delete("a" * 12)
+        self.assertFalse(season.exists())
+        self.assertFalse(season.parent.exists(), "the series folder was left behind")
+
+    def test_a_directory_with_anything_left_in_it_stays(self):
+        path = self._title("a" * 12, "Show/Season 1/Show - S01E01.mp4")
+        keeper = path.parent / "notes.txt"
+        keeper.write_text("mine", encoding="utf-8")
+        self.lib.delete("a" * 12)
+        self.assertTrue(path.parent.exists())
+        self.assertTrue(keeper.exists())
+
+    def test_the_media_root_itself_is_never_removed(self):
+        self._title("a" * 12, "Show - S01E01.mp4")
+        self.lib.delete("a" * 12)
+        self.assertTrue(self.cfg.library_root.exists())
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")
+class TestDeleteThroughTheApi(unittest.TestCase):
+    """What the Delete button actually sends."""
+
+    def setUp(self):
+        from stream_server.http_server import Context
+        from stream_server.pipeline import Pipeline
+        from stream_server.store import JsonStore
+
+        from .fixtures import FakeQbt, ServerThread
+
+        self.root = Path(tempfile.mkdtemp(prefix="ss-delapi-"))
+        self.cfg = write_config(self.root)
+        self.lib = Library(self.cfg, resolver=None)
+        for index in (1, 2, 3):
+            generate_video(
+                self.cfg.library_root / f"Show - S01E0{index}.mp4", seconds=1)
+        self.lib.scan(resolve_online=False)
+        self.vids = sorted(self.lib.all_items())
+        self.progress = JsonStore(self.cfg.state_dir / "progress.json", default={})
+        pipeline = Pipeline(self.cfg, self.lib, FakeQbt())
+        self.server = ServerThread(
+            Context(self.cfg, self.lib, pipeline, None, self.progress))
+
+    def tearDown(self):
+        self.server.stop()
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _request(self, path, method="GET", body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=10)
+        try:
+            payload = json.dumps(body).encode() if body is not None else None
+            headers = {"Content-Type": "application/json"} if payload else {}
+            conn.request(method, path, body=payload, headers=headers)
+            response = conn.getresponse()
+            raw = response.read()
+            return response.status, raw
+        finally:
+            conn.close()
+
+    def _post(self, body):
+        status, raw = self._request("/api/delete", "POST", body)
+        try:
+            return status, json.loads(raw)
+        except ValueError:
+            return status, {}
+
+    def _get_json(self, path):
+        return json.loads(self._request(path)[1])
+
+    def _status(self, path):
+        return self._request(path)[0]
+
+    def test_it_deletes_the_ids_it_was_given(self):
+        status, result = self._post({"vids": self.vids[:2]})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["titles"], 2)
+        self.assertEqual(result["files"], 2)
+        self.assertGreater(result["freed"], 0)
+        self.assertEqual(len(list(self.cfg.library_root.glob("*.mp4"))), 1)
+
+    def test_a_deleted_title_stops_being_playable(self):
+        vid = self.vids[0]
+        self.assertEqual(self._status("/video/" + vid), 200)
+        self._post({"vids": [vid]})
+        self.assertEqual(self._status("/video/" + vid), 404)
+
+    def test_saved_progress_goes_with_it(self):
+        vid = self.vids[0]
+        self._request("/api/progress", "POST",
+                      {"vid": vid, "position": 10, "duration": 100})
+        self.assertIn(vid, self._get_json("/api/progress"))
+        self._post({"vids": [vid]})
+        self.assertNotIn(vid, self._get_json("/api/progress"))
+
+    def test_a_malformed_id_is_rejected_and_nothing_is_deleted(self):
+        status, _ = self._post({"vids": ["../../etc/passwd"]})
+        self.assertEqual(status, 400)
+        self.assertEqual(len(list(self.cfg.library_root.glob("*.mp4"))), 3)
+
+    def test_an_empty_list_is_rejected(self):
+        self.assertEqual(self._post({"vids": []})[0], 400)
+        self.assertEqual(self._post({})[0], 400)
+
+    def test_an_unreasonable_number_of_ids_is_rejected(self):
+        status, _ = self._post({"vids": ["a" * 12] * 501})
+        self.assertEqual(status, 400)
+
+    def test_an_id_that_is_not_in_the_library_is_not_an_error_on_its_own(self):
+        status, result = self._post({"vids": [self.vids[0], "f" * 12]})
+        self.assertEqual(status, 200)
+        self.assertEqual(result["titles"], 1)

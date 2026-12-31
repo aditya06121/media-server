@@ -52,8 +52,24 @@
     return true;
   }
 
+  /* While a dialog is trapped, nothing outside it can be reached. Without
+     this, an arrow key walks focus to whatever sits behind the dialog and
+     Enter then acts on it - which for a delete confirmation is the one
+     mistake that cannot be taken back. */
+  var trapRoot = null;
+
+  Nav.trap = function (element) {
+    trapRoot = element || null;
+  };
+
+  function scopeRoot() {
+    if (trapRoot && document.contains(trapRoot)) { return trapRoot; }
+    trapRoot = null;
+    return document;
+  }
+
   function candidates() {
-    var all = document.querySelectorAll('[data-nav]');
+    var all = scopeRoot().querySelectorAll('[data-nav]');
     var out = [];
     for (var i = 0; i < all.length; i++) {
       if (isVisible(all[i])) { out.push(all[i]); }
