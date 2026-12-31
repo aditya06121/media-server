@@ -65,6 +65,15 @@ job runs at a time at the lowest CPU and IO priority, and video is sent with
 
 ## Install on the Pi
 
+Debian ships qBittorrent as a *templated* unit, so check it with the instance
+name — `systemctl is-active qbittorrent-nox` without it will say `inactive`
+even when it is running:
+
+```bash
+systemctl is-active qbittorrent-nox@$USER.service
+sudo ss -tlnp | grep ':8080'
+```
+
 ```bash
 ssh aditya@192.168.1.12
 git clone https://github.com/YOUR-USER/stream-server.git ~/stream-server

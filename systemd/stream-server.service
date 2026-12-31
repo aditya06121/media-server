@@ -4,7 +4,10 @@ Documentation=https://github.com/
 After=network-online.target
 Wants=network-online.target
 # Not a hard dependency: the library stays browsable with qBittorrent stopped.
-After=qbittorrent-nox.service
+# Debian ships qbittorrent-nox as a templated unit, so the instance name is
+# filled in by install.sh.  Ordering against a unit that does not exist is
+# simply ignored, so both spellings are listed.
+After=qbittorrent-nox@__USER__.service qbittorrent-nox.service
 
 [Service]
 Type=simple
