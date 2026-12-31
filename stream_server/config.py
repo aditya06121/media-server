@@ -1,0 +1,178 @@
+"""Configuration loading.
+
+Values come from an ini file; anything missing falls back to DEFAULTS so a
+half-written config.ini still boots.  Paths are expanded but NOT created here -
+install.sh and the pipeline own directory creation.
+"""
+
+import configparser
+import os
+from pathlib import Path
+
+DEFAULTS = {
+    "server": {
+        "host": "0.0.0.0",
+        "port": "8000",
+        "max_streams": "4",
+        "max_threads": "24",
+    },
+    "paths": {
+        "download_root": "~/media/series",
+        "library_root": "~/media/library",
+        "state_dir": "~/.local/share/stream-server",
+        "cache_dir": "~/.cache/stream-server",
+    },
+    "qbittorrent": {
+        "enabled": "true",
+        "url": "http://localhost:8080",
+        "username": "admin",
+        "password_file": "~/.qbt-pass",
+        "poll_interval": "30",
+    },
+    "processing": {
+        "dry_run": "true",
+        "delete_orphans": "false",
+        "min_free_bytes": str(512 * 1024 * 1024),
+        "size_headroom": "1.15",
+        "ffmpeg": "ffmpeg",
+        "ffprobe": "ffprobe",
+        "nice": "19",
+        "threads": "2",
+        "min_video_bytes": str(50 * 1024 * 1024),
+        "quiet_seconds": "120",
+        "flag_codecs": "hevc, av1, vp9, vc1, mpeg2video, wmv3",
+    },
+    "metadata": {
+        "posters": "true",
+        "tmdb_api_key": "",
+        "subliminal": "auto",
+        "subtitle_language": "eng",
+    },
+    "audio_delay": {
+        "max_variants": "2",
+        "variant_ttl_days": "7",
+    },
+}
+
+_TRUE = {"1", "true", "yes", "on"}
+
+
+def _expand(value: str) -> Path:
+    return Path(os.path.expanduser(os.path.expandvars(value))).resolve()
+
+
+class Config:
+    """Typed access to the ini file.  Attribute names mirror the ini keys."""
+
+    def __init__(self, path=None):
+        self.path = Path(path).expanduser() if path else None
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read_dict(DEFAULTS)
+        self.loaded_from = None
+        if self.path and self.path.is_file():
+            parser.read(self.path, encoding="utf-8")
+            self.loaded_from = str(self.path)
+        self._p = parser
+
+        # [server]
+        self.host = self._str("server", "host")
+        self.port = self._int("server", "port")
+        self.max_streams = max(1, self._int("server", "max_streams"))
+        self.max_threads = max(4, self._int("server", "max_threads"))
+
+        # [paths]
+        self.download_root = _expand(self._str("paths", "download_root"))
+        self.library_root = _expand(self._str("paths", "library_root"))
+        self.state_dir = _expand(self._str("paths", "state_dir"))
+        self.cache_dir = _expand(self._str("paths", "cache_dir"))
+
+        # [qbittorrent]
+        self.qbt_enabled = self._bool("qbittorrent", "enabled")
+        self.qbt_url = self._str("qbittorrent", "url").rstrip("/")
+        self.qbt_username = self._str("qbittorrent", "username")
+        self.qbt_password_file = Path(
+            os.path.expanduser(self._str("qbittorrent", "password_file"))
+        )
+        self.poll_interval = max(5, self._int("qbittorrent", "poll_interval"))
+
+        # [processing]
+        self.dry_run = self._bool("processing", "dry_run")
+        self.delete_orphans = self._bool("processing", "delete_orphans")
+        self.min_free_bytes = self._int("processing", "min_free_bytes")
+        self.size_headroom = self._float("processing", "size_headroom")
+        self.ffmpeg = self._str("processing", "ffmpeg")
+        self.ffprobe = self._str("processing", "ffprobe")
+        self.nice = max(0, min(19, self._int("processing", "nice")))
+        self.threads = max(1, self._int("processing", "threads"))
+        self.min_video_bytes = self._int("processing", "min_video_bytes")
+        self.quiet_seconds = max(0, self._int("processing", "quiet_seconds"))
+        self.flag_codecs = {
+            c.strip().lower()
+            for c in self._str("processing", "flag_codecs").split(",")
+            if c.strip()
+        }
+
+        # [metadata]
+        self.posters = self._bool("metadata", "posters")
+        self.tmdb_api_key = self._str("metadata", "tmdb_api_key").strip()
+        self.subliminal_mode = self._str("metadata", "subliminal").strip().lower()
+        self.subtitle_language = self._str("metadata", "subtitle_language").strip() or "eng"
+
+        # [audio_delay]
+        self.max_variants = max(1, self._int("audio_delay", "max_variants"))
+        self.variant_ttl_days = max(1, self._int("audio_delay", "variant_ttl_days"))
+
+    # -- derived paths ----------------------------------------------------
+    @property
+    def poster_dir(self) -> Path:
+        return self.cache_dir / "posters"
+
+    @property
+    def subtitle_dir(self) -> Path:
+        return self.cache_dir / "subtitles"
+
+    @property
+    def variant_dir(self) -> Path:
+        return self.library_root / ".variants"
+
+    @property
+    def media_roots(self):
+        """Every directory a video may legitimately be served from."""
+        return (self.library_root, self.download_root, self.variant_dir)
+
+    def ensure_dirs(self):
+        for d in (
+            self.library_root,
+            self.state_dir,
+            self.cache_dir,
+            self.poster_dir,
+            self.subtitle_dir,
+            self.variant_dir,
+        ):
+            d.mkdir(parents=True, exist_ok=True)
+
+    def read_qbt_password(self) -> str:
+        """Read the password at call time.  Never cached, never logged."""
+        try:
+            return self.qbt_password_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    # -- helpers ----------------------------------------------------------
+    def _str(self, section, key):
+        return self._p.get(section, key, fallback=DEFAULTS[section][key])
+
+    def _int(self, section, key):
+        try:
+            return int(float(self._str(section, key)))
+        except (TypeError, ValueError):
+            return int(float(DEFAULTS[section][key]))
+
+    def _float(self, section, key):
+        try:
+            return float(self._str(section, key))
+        except (TypeError, ValueError):
+            return float(DEFAULTS[section][key])
+
+    def _bool(self, section, key):
+        return self._str(section, key).strip().lower() in _TRUE

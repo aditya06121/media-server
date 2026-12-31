@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Library</title>
+<link rel="stylesheet" href="/static/app.css">
+<link rel="icon" href="/placeholder?t=L&amp;k=movie" type="image/svg+xml">
+</head>
+<body>
+
+<header id="topbar">
+  <h1 id="brand">Library</h1>
+  <nav id="tabs">
+    <button class="tab" data-nav data-tab="home" tabindex="0">Home</button>
+    <button class="tab" data-nav data-tab="series" tabindex="0">Series</button>
+    <button class="tab" data-nav data-tab="movies" tabindex="0">Movies</button>
+    <button class="tab" data-nav data-tab="unsorted" tabindex="0">Unsorted</button>
+  </nav>
+  <div id="statusline" aria-live="polite"></div>
+</header>
+
+<main id="view" tabindex="-1"></main>
+
+<section id="player" class="hidden" aria-hidden="true">
+  <video id="video" playsinline preload="metadata"></video>
+
+  <div id="spinner" class="hidden"><div class="spin"></div></div>
+
+  <div id="controls">
+    <div id="ctl-title"></div>
+
+    <div id="seekrow">
+      <span id="time-now">0:00</span>
+      <div id="seekbar" role="slider" tabindex="0" data-nav
+           aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div id="seekfill"></div>
+        <div id="seekknob"></div>
+      </div>
+      <span id="time-total">0:00</span>
+    </div>
+
+    <div id="buttons">
+      <button id="btn-back10" class="ctl" data-nav tabindex="0">&#8630; 10s</button>
+      <button id="btn-play" class="ctl primary" data-nav tabindex="0">Play</button>
+      <button id="btn-fwd10" class="ctl" data-nav tabindex="0">30s &#8631;</button>
+      <button id="btn-speed" class="ctl" data-nav tabindex="0">Speed 1.0&times;</button>
+      <button id="btn-subs" class="ctl" data-nav tabindex="0">Subtitles</button>
+      <button id="btn-audio" class="ctl" data-nav tabindex="0">Audio delay</button>
+      <button id="btn-full" class="ctl" data-nav tabindex="0">Fullscreen</button>
+      <button id="btn-close" class="ctl" data-nav tabindex="0">Close</button>
+    </div>
+
+    <div id="panel" class="hidden"></div>
+  </div>
+</section>
+
+<div id="toast" class="hidden" aria-live="polite"></div>
+
+<script src="/static/nav.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

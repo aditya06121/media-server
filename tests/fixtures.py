@@ -1,0 +1,133 @@
+"""Shared test helpers: generated videos, test configs and a fake qBittorrent."""
+
+import configparser
+import os
+import shutil
+import subprocess
+import threading
+from pathlib import Path
+
+from stream_server.config import DEFAULTS, Config
+
+FFMPEG = shutil.which("ffmpeg")
+FFPROBE = shutil.which("ffprobe")
+HAVE_FFMPEG = bool(FFMPEG and FFPROBE)
+
+
+def write_config(root, **overrides):
+    """A Config pointed at a throwaway tree, with test-friendly thresholds."""
+    root = Path(root)
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.read_dict(DEFAULTS)
+    parser["paths"]["download_root"] = str(root / "downloads")
+    parser["paths"]["library_root"] = str(root / "library")
+    parser["paths"]["state_dir"] = str(root / "state")
+    parser["paths"]["cache_dir"] = str(root / "cache")
+    parser["processing"]["min_video_bytes"] = "0"
+    parser["processing"]["quiet_seconds"] = "0"
+    parser["processing"]["min_free_bytes"] = "0"
+    parser["processing"]["size_headroom"] = "1.0"
+    parser["metadata"]["posters"] = "false"
+    parser["metadata"]["subliminal"] = "off"
+    parser["qbittorrent"]["enabled"] = "false"
+    parser["server"]["port"] = "0"
+    for section, values in overrides.items():
+        for key, value in values.items():
+            parser[section][key] = str(value)
+    (root / "downloads").mkdir(parents=True, exist_ok=True)
+    path = root / "config.ini"
+    with path.open("w", encoding="utf-8") as fh:
+        parser.write(fh)
+    cfg = Config(path)
+    cfg.ensure_dirs()
+    return cfg
+
+
+def generate_video(path, seconds=2, vcodec="libx264", acodec="aac",
+                   channels=2, size="160x120", with_subtitles=False):
+    """A real, tiny, playable file - small enough to make tests fast."""
+    if not HAVE_FFMPEG:
+        raise RuntimeError("ffmpeg is required to generate test media")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", f"testsrc=size={size}:rate=10:duration={seconds}",
+        "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}",
+        "-c:v", vcodec, "-pix_fmt", "yuv420p",
+    ]
+    if vcodec == "libx264":
+        cmd += ["-preset", "ultrafast"]
+    elif vcodec == "libx265":
+        cmd += ["-preset", "ultrafast", "-x265-params", "log-level=none"]
+    cmd += ["-c:a", acodec, "-ac", str(channels), "-shortest", str(path)]
+    subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return path
+
+
+def write_srt(path, cues=3):
+    lines = []
+    for i in range(1, cues + 1):
+        start = f"00:00:{i:02d},000"
+        end = f"00:00:{i:02d},900"
+        lines.append(f"{i}\n{start} --> {end}\nLine {i}\n")
+    Path(path).write_text("\n".join(lines), encoding="utf-8")
+    return Path(path)
+
+
+class FakeQbt:
+    """Records destructive calls instead of making them."""
+
+    app_version = "5.0.4"
+    api_version = "2.11.2"
+
+    def __init__(self, torrents=None):
+        self.torrent_list = list(torrents or [])
+        self.deleted = []
+        self.login_count = 0
+
+    def versions(self):
+        return self.app_version, self.api_version
+
+    def torrents(self, filter_name=None):
+        return [dict(t) for t in self.torrent_list]
+
+    def completed_torrents(self):
+        return [dict(t) for t in self.torrent_list if t.get("progress", 0) >= 1.0]
+
+    def files(self, torrent_hash):
+        return []
+
+    def delete(self, torrent_hash, delete_files=True):
+        self.deleted.append((torrent_hash, delete_files))
+        return True
+
+
+def torrent(name, content_path, progress=1.0, torrent_hash=None):
+    return {
+        "hash": torrent_hash or ("0" * 24 + f"{abs(hash(name)) % 10**16:016d}")[:40],
+        "name": name,
+        "content_path": str(content_path),
+        "save_path": str(Path(content_path).parent),
+        "progress": progress,
+        "state": "uploading" if progress >= 1.0 else "downloading",
+    }
+
+
+class ServerThread:
+    """Runs the real HTTP server on an ephemeral port."""
+
+    def __init__(self, ctx):
+        from stream_server.http_server import Server
+        self.server = Server(("127.0.0.1", 0), ctx)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, kwargs={"poll_interval": 0.1},
+            daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)

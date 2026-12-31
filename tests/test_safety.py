@@ -1,0 +1,466 @@
+"""Deletion safety rules.
+
+These are the tests that matter most: everything else can be fixed later, but a
+wrong answer here loses someone's files.  The pipeline is driven step by step
+rather than through its thread, so each decision is observable.
+"""
+
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from stream_server import media
+from stream_server.library import (STATUS_MAY_NOT_PLAY, STATUS_READY, Library)
+from stream_server.pipeline import (FILE_DONE, FILE_FAILED, FILE_FLAGGED,
+                                    FILE_PENDING, GROUP_CLEANED, GROUP_RETAINED,
+                                    Pipeline, safe_component)
+
+from .fixtures import HAVE_FFMPEG, FakeQbt, generate_video, torrent, write_config
+
+
+class PipelineCase(unittest.TestCase):
+    """Builds a throwaway tree with a torrent full of videos."""
+
+    overrides = {}
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="ss-safety-"))
+        self.cfg = write_config(self.root, **self.overrides)
+        self.lib = Library(self.cfg, resolver=None)
+        self.client = FakeQbt()
+        self.pipeline = Pipeline(self.cfg, self.lib, self.client)
+        # Stop any back-off sleeps from actually sleeping.
+        self.pipeline._stop.set()
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def make_torrent(self, name, files, progress=1.0):
+        """files: list of (relative name, generate_video kwargs)."""
+        content = self.cfg.download_root / name
+        content.mkdir(parents=True, exist_ok=True)
+        made = []
+        for rel, kwargs in files:
+            path = content / rel
+            generate_video(path, **kwargs)
+            made.append(path)
+        self.client.torrent_list.append(torrent(name, content, progress=progress))
+        return content, made
+
+    def drain(self, limit=20):
+        """Process every pending file, then review the groups."""
+        for _ in range(limit):
+            job = self.pipeline._next_pending()
+            if not job:
+                break
+            self.pipeline._process_file(*job)
+        self.pipeline._review_groups()
+
+    def group(self):
+        snapshot = self.pipeline.state.snapshot()["groups"]
+        self.assertEqual(len(snapshot), 1, f"expected one group, got {list(snapshot)}")
+        return next(iter(snapshot.values()))
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")
+class TestHappyPath(PipelineCase):
+    overrides = {"processing": {"dry_run": "false"}}
+
+    def test_all_verified_then_torrent_removed_once(self):
+        content, made = self.make_torrent("The.Bear.S03.1080p.WEB-DL-NTb", [
+            ("The.Bear.S03E01.1080p.WEB-DL.mkv", {"seconds": 2}),
+            ("The.Bear.S03E02.1080p.WEB-DL.mkv", {"seconds": 2}),
+        ])
+        self.pipeline._discover()
+        self.drain()
+
+        group = self.group()
+        self.assertEqual(group["state"], GROUP_CLEANED)
+        for entry in group["files"].values():
+            self.assertEqual(entry["status"], FILE_DONE)
+            self.assertTrue(Path(entry["output"]).is_file())
+
+        self.assertEqual(len(self.client.deleted), 1)
+        torrent_hash, delete_files = self.client.deleted[0]
+        self.assertTrue(delete_files, "originals must be removed with the torrent")
+        self.assertEqual(torrent_hash, self.client.torrent_list[0]["hash"])
+
+    def test_outputs_land_in_the_library_with_sane_names(self):
+        self.make_torrent("The.Bear.S03.1080p.WEB-DL-NTb", [
+            ("The.Bear.S03E01.1080p.WEB-DL.mkv", {"seconds": 2}),
+        ])
+        self.pipeline._discover()
+        self.drain()
+        outputs = list(self.cfg.library_root.rglob("*.mp4"))
+        self.assertEqual(len(outputs), 1)
+        self.assertIn("S03E01", outputs[0].name)
+        self.assertIn("The Bear", str(outputs[0]))
+
+    def test_second_review_does_not_delete_again(self):
+        self.make_torrent("Pack", [("Show.S01E01.mkv", {"seconds": 2})])
+        self.pipeline._discover()
+        self.drain()
+        self.assertEqual(len(self.client.deleted), 1)
+        self.pipeline._review_groups()
+        self.pipeline._review_groups()
+        self.assertEqual(len(self.client.deleted), 1, "cleanup must not repeat")
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")
+class TestDryRun(PipelineCase):
+    overrides = {"processing": {"dry_run": "true"}}
+
+    def test_nothing_is_deleted_and_originals_survive(self):
+        content, made = self.make_torrent("Pack", [
+            ("Show.S01E01.mkv", {"seconds": 2}),
+            ("Show.S01E02.mkv", {"seconds": 2}),
+        ])
+        self.pipeline._discover()
+        self.drain()
+
+        self.assertEqual(self.client.deleted, [], "dry run must never call delete")
+        for path in made:
+            self.assertTrue(path.is_file(), f"{path.name} was removed during a dry run")
+        group = self.group()
+        self.assertEqual(group["state"], GROUP_RETAINED)
+        self.assertEqual(group["note"], "dry run")
+
+    def test_dry_run_still_produces_outputs(self):
+        self.make_torrent("Pack", [("Show.S01E01.mkv", {"seconds": 2})])
+        self.pipeline._discover()
+        self.drain()
+        self.assertEqual(len(list(self.cfg.library_root.rglob("*.mp4"))), 1)
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")
+class TestFailureIsolation(PipelineCase):
+    overrides = {"processing": {"dry_run": "false"}}
+
+    def test_one_unreadable_file_blocks_the_whole_group(self):
+        content, made = self.make_torrent("Pack", [
+            ("Show.S01E01.mkv", {"seconds": 2}),
+        ])
+        # A file that looks like a video and is not one.
+        broken = content / "Show.S01E02.mkv"
+        broken.write_bytes(b"this is not a video" * 500)
+
+        self.pipeline._discover()
+        self.drain()
+
+        self.assertEqual(self.client.deleted, [], "a failure must stop all deletion")
+        for path in made + [broken]:
+            self.assertTrue(path.is_file())
+        group = self.group()
+        self.assertEqual(group["state"], GROUP_RETAINED)
+        statuses = sorted(e["status"] for e in group["files"].values())
+        self.assertEqual(statuses, [FILE_DONE, FILE_FAILED])
+
+    def test_failed_verification_blocks_deletion(self):
+        self.make_torrent("Pack", [
+            ("Show.S01E01.mkv", {"seconds": 2}),
+            ("Show.S01E02.mkv", {"seconds": 2}),
+        ])
+        original = media.verify_output
+        calls = {"n": 0}
+
+        def flaky(src_info, dst_path, cfg, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                return False, "simulated duration drift"
+            return original(src_info, dst_path, cfg, **kwargs)
+
+        media.verify_output = flaky
+        try:
+            self.pipeline._discover()
+            self.drain()
+        finally:
+            media.verify_output = original
+
+        self.assertEqual(self.client.deleted, [])
+        self.assertEqual(self.group()["state"], GROUP_RETAINED)
+
+    def test_missing_output_at_cleanup_time_blocks_deletion(self):
+        self.make_torrent("Pack", [("Show.S01E01.mkv", {"seconds": 2})])
+        self.pipeline._discover()
+        job = self.pipeline._next_pending()
+        self.pipeline._process_file(*job)
+
+        # Something else removed the output between verify and cleanup.
+        for output in self.cfg.library_root.rglob("*.mp4"):
+            output.unlink()
+
+        self.pipeline._review_groups()
+        self.assertEqual(self.client.deleted, [])
+        group = self.group()
+        self.assertEqual(group["state"], GROUP_RETAINED)
+        self.assertEqual(group["note"], "outputs missing at cleanup")
+
+    def test_qbt_delete_failure_keeps_everything(self):
+        content, made = self.make_torrent("Pack", [("Show.S01E01.mkv", {"seconds": 2})])
+
+        from stream_server.qbt import QbtError
+
+        def refuse(torrent_hash, delete_files=True):
+            raise QbtError("simulated API failure")
+
+        self.client.delete = refuse
+        self.pipeline._discover()
+        self.drain()
+
+        for path in made:
+            self.assertTrue(path.is_file())
+        self.assertEqual(self.group()["state"], GROUP_RETAINED)
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")
+class TestIncompleteFiles(PipelineCase):
+    def test_incomplete_torrent_is_never_queued(self):
+        self.make_torrent("Downloading", [("Show.S01E01.mkv", {"seconds": 2})],
+                          progress=0.5)
+        self.pipeline._discover()
+        snapshot = self.pipeline.state.snapshot()["groups"]
+        self.assertEqual(snapshot, {}, "an incomplete torrent must not be queued")
+        self.assertIsNone(self.pipeline._next_pending())
+
+    def test_file_still_being_written_is_skipped(self):
+        self.cfg.quiet_seconds = 3600          # pretend every file is fresh
+        content, made = self.make_torrent("Pack", [("Show.S01E01.mkv", {"seconds": 2})])
+        self.pipeline._discover()
+        job = self.pipeline._next_pending()
+        self.assertIsNotNone(job)
+        self.pipeline._process_file(*job)
+        entry = self.group()["files"][str(made[0])]
+        self.assertEqual(entry["status"], FILE_PENDING,
+                         "a file that is still settling must stay pending")
+        self.assertEqual(list(self.cfg.library_root.rglob("*.mp4")), [])
+
+    def test_qbittorrent_part_files_are_ignored(self):
+        content = self.cfg.download_root / "Pack"
+        content.mkdir(parents=True)
+        (content / "Show.S01E01.mkv.!qB").write_bytes(b"x" * 1000)
+        self.client.torrent_list.append(torrent("Pack", content, progress=1.0))
+        self.pipeline._discover()
+        self.assertEqual(self.pipeline.state.snapshot()["groups"], {})
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")
+class TestDiskSpace(PipelineCase):
+    overrides = {"processing": {"dry_run": "false", "min_free_bytes": "1000000000000"}}
+
+    def test_low_disk_leaves_the_file_pending_and_deletes_nothing(self):
+        content, made = self.make_torrent("Pack", [("Show.S01E01.mkv", {"seconds": 2})])
+        self.pipeline._discover()
+        self.drain()
+
+        entry = self.group()["files"][str(made[0])]
+        self.assertEqual(entry["status"], FILE_PENDING)
+        self.assertIn("not enough space", entry["reason"])
+        self.assertEqual(self.client.deleted, [])
+        self.assertTrue(made[0].is_file())
+        self.assertEqual(list(self.cfg.library_root.rglob("*.mp4")), [])
+
+    def test_space_check_arithmetic(self):
+        class Cfg:
+            size_headroom = 1.15
+            min_free_bytes = 500
+        original = media.free_bytes
+        media.free_bytes = lambda path: 2000
+        try:
+            ok, available, required = media.have_space_for(1000, "/tmp", Cfg())
+            self.assertEqual(required, 1650)
+            self.assertTrue(ok)
+            ok, _a, _r = media.have_space_for(2000, "/tmp", Cfg())
+            self.assertFalse(ok)
+        finally:
+            media.free_bytes = original
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")
+class TestFlaggedCodecs(PipelineCase):
+    """HEVC is remuxed, flagged, and cleaned up like anything else."""
+
+    overrides = {"processing": {"dry_run": "false"}}
+
+    def test_hevc_is_remuxed_flagged_and_still_cleaned_up(self):
+        content, made = self.make_torrent("HEVC.Pack", [
+            ("Show.S01E01.1080p.HEVC.mkv", {"seconds": 2, "vcodec": "libx265"}),
+        ])
+        self.pipeline._discover()
+        self.drain()
+
+        group = self.group()
+        entry = group["files"][str(made[0])]
+        self.assertEqual(entry["status"], FILE_FLAGGED)
+        self.assertEqual(group["state"], GROUP_CLEANED)
+        self.assertEqual(len(self.client.deleted), 1,
+                         "HEVC no longer blocks cleanup")
+
+        output = Path(entry["output"])
+        self.assertTrue(output.is_file())
+        record = self.lib.get(entry["out_vid"])
+        self.assertEqual(record["status"], STATUS_MAY_NOT_PLAY)
+        self.assertEqual(record["vcodec"], "hevc")
+
+    def test_hevc_output_is_tagged_hvc1_not_hev1(self):
+        content, made = self.make_torrent("HEVC.Pack", [
+            ("Show.S01E01.HEVC.mkv", {"seconds": 2, "vcodec": "libx265"}),
+        ])
+        self.pipeline._discover()
+        self.drain()
+        output = next(self.cfg.library_root.rglob("*.mp4"))
+        proc = media.run([
+            self.cfg.ffprobe, "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=codec_tag_string", "-of", "csv=p=0",
+            str(output),
+        ])
+        tag = proc.stdout.decode().strip()
+        self.assertEqual(tag, "hvc1",
+                         "hev1 is refused by players that can decode HEVC fine")
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")
+class TestOrphans(PipelineCase):
+    overrides = {"processing": {"dry_run": "false", "delete_orphans": "false"}}
+
+    def test_orphan_is_processed_but_the_original_is_kept(self):
+        path = self.cfg.download_root / "Loose.Movie.2021.1080p.WEBRip.mkv"
+        generate_video(path, seconds=2)
+        self.pipeline._discover()
+        self.drain()
+
+        self.assertTrue(path.is_file(), "an orphan must not be deleted by default")
+        self.assertEqual(self.client.deleted, [])
+        group = self.group()
+        self.assertEqual(group["state"], GROUP_RETAINED)
+        self.assertEqual(group["note"], "orphan retention")
+        self.assertEqual(len(list(self.cfg.library_root.rglob("*.mp4"))), 1)
+
+    def test_file_owned_by_an_incomplete_torrent_is_not_an_orphan(self):
+        content = self.cfg.download_root / "Busy"
+        content.mkdir(parents=True)
+        generate_video(content / "Show.S01E01.mkv", seconds=2)
+        self.client.torrent_list.append(torrent("Busy", content, progress=0.4))
+        self.pipeline._discover()
+        self.assertEqual(self.pipeline.state.snapshot()["groups"], {})
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")
+class TestOrphanDeletionEnabled(PipelineCase):
+    overrides = {"processing": {"dry_run": "false", "delete_orphans": "true"}}
+
+    def test_orphan_is_deleted_when_explicitly_enabled(self):
+        path = self.cfg.download_root / "Loose.Movie.2021.1080p.WEBRip.mkv"
+        generate_video(path, seconds=2)
+        self.pipeline._discover()
+        self.drain()
+
+        self.assertFalse(path.exists(), "delete_orphans was on; original should be gone")
+        self.assertEqual(self.group()["state"], GROUP_CLEANED)
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")
+class TestSubtitlesBeforeDeletion(PipelineCase):
+    overrides = {"processing": {"dry_run": "false"}}
+
+    def test_sidecar_subtitles_are_saved_before_cleanup(self):
+        from .fixtures import write_srt
+        content, made = self.make_torrent("Pack", [("Show.S01E01.mkv", {"seconds": 2})])
+        write_srt(content / "Show.S01E01.en.srt")
+
+        self.pipeline._discover()
+        self.drain()
+
+        vtts = list(self.cfg.subtitle_dir.glob("*.vtt"))
+        self.assertTrue(vtts, "subtitles must be saved before originals are removed")
+        text = vtts[0].read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("WEBVTT"))
+        self.assertIn("00:00:01.000 --> 00:00:01.900", text)
+        self.assertEqual(len(self.client.deleted), 1)
+
+
+class TestVariantSafety(PipelineCase):
+    def test_remove_variant_refuses_paths_outside_the_variant_dir(self):
+        victim = self.cfg.library_root / "precious.mp4"
+        victim.write_bytes(b"keep me")
+        self.pipeline._remove_variant(str(victim))
+        self.assertTrue(victim.is_file(), "only files under .variants may be pruned")
+
+        outside = self.root / "outside.mp4"
+        outside.write_bytes(b"keep me too")
+        self.pipeline._remove_variant(str(outside))
+        self.assertTrue(outside.is_file())
+
+    def test_remove_variant_deletes_inside_the_variant_dir(self):
+        self.cfg.variant_dir.mkdir(parents=True, exist_ok=True)
+        variant = self.cfg.variant_dir / "abc123.+500ms.mp4"
+        variant.write_bytes(b"shifted")
+        self.pipeline._remove_variant(str(variant))
+        self.assertFalse(variant.exists())
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")
+class TestNoDuplicateListings(PipelineCase):
+    """In dry-run mode the original always survives, so the index must not
+    list the same episode twice."""
+
+    overrides = {"processing": {"dry_run": "true"}}
+
+    def test_processed_copy_supersedes_the_original(self):
+        content, made = self.make_torrent("The.Bear.S03.1080p.WEB-DL-NTb", [
+            ("The.Bear.S03E01.1080p.WEB-DL.mkv", {"seconds": 2}),
+            ("The.Bear.S03E02.1080p.WEB-DL.mkv", {"seconds": 2}),
+        ])
+        self.pipeline._discover()
+        self.drain()
+        self.lib.scan(resolve_online=False)
+
+        for path in made:
+            self.assertTrue(path.is_file(), "dry run keeps the originals")
+
+        tree = self.lib.tree()
+        self.assertEqual(tree["counts"]["series"], 1)
+        series = tree["series"][0]
+        self.assertEqual(series["episode_count"], 2,
+                         "each episode must be listed exactly once")
+        episodes = [e for season in series["seasons"] for e in season["episodes"]]
+        self.assertEqual(sorted(e["episode"] for e in episodes), [1, 2])
+        for episode in episodes:
+            self.assertEqual(episode["status"], STATUS_READY,
+                             "the library copy should win over the original")
+
+    def test_unprocessed_source_is_still_listed(self):
+        """A file waiting to be processed must remain visible and playable."""
+        path = self.cfg.download_root / "Waiting.S01E01.1080p.WEB-DL.mkv"
+        generate_video(path, seconds=2)
+        self.lib.scan(resolve_online=False)
+        tree = self.lib.tree()
+        self.assertEqual(tree["counts"]["series"], 1)
+        episode = tree["series"][0]["seasons"][0]["episodes"][0]
+        self.assertEqual(episode["status"], "source")
+        self.assertIsNotNone(self.lib.path_for(episode["vid"]))
+
+
+class TestNameSanitising(unittest.TestCase):
+    def test_path_separators_are_stripped(self):
+        self.assertNotIn("/", safe_component("Some/Show: Part 2"))
+        self.assertNotIn("\\", safe_component("Back\\slash"))
+
+    def test_traversal_text_cannot_become_a_component(self):
+        result = safe_component("../../etc/passwd")
+        self.assertNotIn("/", result)
+        self.assertFalse(result.startswith("."))
+
+    def test_control_characters_removed(self):
+        self.assertEqual(safe_component("Bad\x00Name\x1f"), "Bad Name")
+
+    def test_empty_falls_back(self):
+        self.assertEqual(safe_component("   ..  "), "untitled")
+        self.assertEqual(safe_component(""), "untitled")
+
+    def test_length_is_capped(self):
+        self.assertLessEqual(len(safe_component("x" * 500)), 120)
+
+
+if __name__ == "__main__":
+    unittest.main()

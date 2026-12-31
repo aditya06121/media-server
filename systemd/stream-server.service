@@ -1,0 +1,48 @@
+[Unit]
+Description=stream-server media server
+Documentation=https://github.com/
+After=network-online.target
+Wants=network-online.target
+# Not a hard dependency: the library stays browsable with qBittorrent stopped.
+After=qbittorrent-nox.service
+
+[Service]
+Type=simple
+User=__USER__
+Group=__USER__
+WorkingDirectory=__INSTALL_DIR__
+ExecStart=/usr/bin/python3 -m stream_server --config __INSTALL_DIR__/config.ini
+Restart=always
+RestartSec=5
+
+# Keep the server polite on a 415 MiB board.  ffmpeg children share this
+# cgroup, so the ceiling has to leave room for a remux (~60-100 MiB).
+MemoryMax=200M
+MemoryHigh=160M
+Nice=10
+CPUWeight=20
+IOWeight=20
+IOSchedulingClass=idle
+
+# ffmpeg is started with nice/ionice by the pipeline itself; this makes sure
+# the whole unit cannot outrank qbittorrent-nox either.
+OOMPolicy=continue
+
+# Hardening.  The server needs to read and write the media and state
+# directories under the user's home and nothing else.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=stream-server
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Device self-test</title>
+<style>
+  body { background:#0d1014; color:#e9eef4; font-family: system-ui, sans-serif;
+         margin:0; padding:4vw; font-size:17px; line-height:1.5; }
+  h1 { font-size:1.6rem; margin:0 0 .3rem; }
+  p.lead { color:#94a2b2; margin:0 0 1.5rem; max-width:70ch; }
+  h2 { font-size:1.15rem; margin:1.8rem 0 .5rem; border-bottom:1px solid #212830; padding-bottom:.3rem; }
+  table { border-collapse:collapse; width:100%; max-width:760px; }
+  td { padding:.45rem .6rem; border-bottom:1px solid #1b2129; vertical-align:top; }
+  td.k { color:#94a2b2; width:48%; }
+  .yes { color:#4fd08a; font-weight:700; }
+  .no  { color:#ff6b6b; font-weight:700; }
+  .maybe { color:#ffbe4d; font-weight:700; }
+  #keys { background:#171c22; border-radius:10px; padding:1rem; min-height:4rem;
+          font-family: ui-monospace, Menlo, Consolas, monospace; font-size:.95rem;
+          white-space:pre-wrap; word-break:break-all; }
+  button { background:#2b6ea8; color:#fff; border:2px solid #5ab4ff; border-radius:8px;
+           padding:.8rem 1.4rem; font-size:1rem; font-weight:600; margin:.3rem .3rem 0 0;
+           min-height:52px; font-family:inherit; }
+  button:focus { outline:4px solid #ffd34d; outline-offset:3px; }
+  #ua { color:#94a2b2; font-size:.85rem; word-break:break-all; }
+</style>
+</head>
+<body>
+
+<h1>Device self-test</h1>
+<p class="lead">Open this page on the device you are worried about (the Fire TV Stick,
+for example) and read the results. It answers the questions this project cannot
+answer from a Mac: which codecs the browser will actually decode, which key codes
+the remote sends, and whether seeking by HTTP Range works end to end.</p>
+
+<h2>Codec support</h2>
+<table id="codecs"></table>
+
+<h2>Player features</h2>
+<table id="features"></table>
+
+<h2>Range requests</h2>
+<table id="range"></table>
+
+<h2>Remote keys</h2>
+<p class="lead">Press buttons on the remote. Each one is logged with the values
+this browser reports, which is what nav.js matches on.</p>
+<div id="keys" tabindex="0">waiting for a key press&hellip;</div>
+<button id="clear" type="button">Clear</button>
+<button id="back" type="button">Back to the library</button>
+
+<h2>Environment</h2>
+<table id="env"></table>
+
+<script>
+(function () {
+  'use strict';
+
+  function row(table, key, value, cls) {
+    var tr = document.createElement('tr');
+    var tdk = document.createElement('td');
+    tdk.className = 'k';
+    tdk.textContent = key;
+    var tdv = document.createElement('td');
+    tdv.textContent = value;
+    if (cls) { tdv.className = cls; }
+    tr.appendChild(tdk);
+    tr.appendChild(tdv);
+    table.appendChild(tr);
+    return tdv;
+  }
+
+  function verdict(answer) {
+    if (answer === 'probably') { return 'yes'; }
+    if (answer === 'maybe') { return 'maybe'; }
+    return 'no';
+  }
+
+  /* ---- codecs ---- */
+  var video = document.createElement('video');
+  var CODECS = [
+    ['MP4 / H.264 High + AAC', 'video/mp4; codecs="avc1.640029, mp4a.40.2"'],
+    ['MP4 / H.264 Main + AAC', 'video/mp4; codecs="avc1.4d401f, mp4a.40.2"'],
+    ['MP4 / HEVC (hvc1)',      'video/mp4; codecs="hvc1.1.6.L93.B0"'],
+    ['MP4 / HEVC (hev1)',      'video/mp4; codecs="hev1.1.6.L93.B0"'],
+    ['MP4 / AV1',              'video/mp4; codecs="av01.0.05M.08"'],
+    ['WebM / VP9',             'video/webm; codecs="vp9"'],
+    ['Matroska',               'video/x-matroska'],
+    ['AAC audio',              'audio/mp4; codecs="mp4a.40.2"'],
+    ['AC-3 audio',             'audio/mp4; codecs="ac-3"']
+  ];
+  var codecTable = document.getElementById('codecs');
+  for (var i = 0; i < CODECS.length; i++) {
+    var answer = '';
+    try { answer = video.canPlayType(CODECS[i][1]); } catch (e) { answer = ''; }
+    row(codecTable, CODECS[i][0], answer || 'no', verdict(answer));
+  }
+
+  /* ---- features ---- */
+  var featureTable = document.getElementById('features');
+  function has(name, ok, detail) {
+    row(featureTable, name, detail || (ok ? 'yes' : 'no'), ok ? 'yes' : 'no');
+  }
+  has('playbackRate', typeof video.playbackRate === 'number');
+  has('preservesPitch', 'preservesPitch' in video);
+  has('textTracks (WebVTT)', !!video.textTracks && !!window.VTTCue);
+  has('requestFullscreen', !!(document.documentElement.requestFullscreen ||
+                              document.documentElement.webkitRequestFullscreen));
+  has('video.webkitEnterFullscreen', !!video.webkitEnterFullscreen);
+  has('fetch', typeof window.fetch === 'function');
+  has('Promise', typeof window.Promise === 'function');
+  has('CSS aspect-ratio', !!(window.CSS && CSS.supports && CSS.supports('aspect-ratio: 2/3')));
+  has('CSS :has()', !!(window.CSS && CSS.supports && CSS.supports('selector(:has(*))')));
+  has('CSS grid', !!(window.CSS && CSS.supports && CSS.supports('display: grid')));
+
+  /* ---- range requests ---- */
+  var rangeTable = document.getElementById('range');
+  var rangeCell = row(rangeTable, 'Looking for a test file', 'checking\u2026', 'maybe');
+
+  function firstVid(lib) {
+    if (lib.movies && lib.movies.length) { return lib.movies[0].vid; }
+    if (lib.series) {
+      for (var i = 0; i < lib.series.length; i++) {
+        var seasons = lib.series[i].seasons || [];
+        for (var j = 0; j < seasons.length; j++) {
+          if (seasons[j].episodes && seasons[j].episodes.length) {
+            return seasons[j].episodes[0].vid;
+          }
+        }
+      }
+    }
+    if (lib.unsorted && lib.unsorted.length) { return lib.unsorted[0].vid; }
+    return null;
+  }
+
+  if (typeof window.fetch === 'function') {
+    fetch('/api/library').then(function (r) { return r.json(); }).then(function (lib) {
+      var vid = firstVid(lib);
+      if (!vid) {
+        rangeCell.textContent = 'no media in the library yet';
+        rangeCell.className = 'maybe';
+        return;
+      }
+      rangeCell.textContent = vid;
+      rangeCell.className = 'yes';
+
+      return fetch('/video/' + vid, { headers: { Range: 'bytes=100-199' } })
+        .then(function (response) {
+          row(rangeTable, 'Status for bytes=100-199', String(response.status),
+              response.status === 206 ? 'yes' : 'no');
+          row(rangeTable, 'Content-Range',
+              response.headers.get('Content-Range') || '(not exposed)',
+              response.headers.get('Content-Range') ? 'yes' : 'maybe');
+          return response.arrayBuffer();
+        })
+        .then(function (buffer) {
+          row(rangeTable, 'Bytes returned', String(buffer.byteLength),
+              buffer.byteLength === 100 ? 'yes' : 'no');
+          return fetch('/video/' + vid, { headers: { Range: 'bytes=99999999999-' } });
+        })
+        .then(function (response) {
+          row(rangeTable, 'Status for an out-of-range request', String(response.status),
+              response.status === 416 ? 'yes' : 'no');
+        });
+    }).catch(function (err) {
+      rangeCell.textContent = 'failed: ' + err.message;
+      rangeCell.className = 'no';
+    });
+  } else {
+    rangeCell.textContent = 'fetch() is unavailable, cannot test';
+    rangeCell.className = 'no';
+  }
+
+  /* ---- keys ---- */
+  var keyBox = document.getElementById('keys');
+  var lines = [];
+  document.addEventListener('keydown', function (event) {
+    var line = 'key=' + JSON.stringify(event.key)
+      + '  keyCode=' + (event.keyCode || event.which)
+      + '  code=' + JSON.stringify(event.code || '')
+      + (event.repeat ? '  (repeat)' : '');
+    lines.unshift(line);
+    if (lines.length > 14) { lines.pop(); }
+    keyBox.textContent = lines.join('\n');
+    /* Keep the Back button usable: do not swallow it. */
+    if (event.keyCode !== 27 && event.keyCode !== 8 && event.keyCode !== 461) {
+      event.preventDefault();
+    }
+  }, false);
+  keyBox.focus();
+
+  document.getElementById('clear').addEventListener('click', function () {
+    lines = [];
+    keyBox.textContent = 'waiting for a key press\u2026';
+    keyBox.focus();
+  }, false);
+  document.getElementById('back').addEventListener('click', function () {
+    location.href = '/';
+  }, false);
+
+  /* ---- environment ---- */
+  var envTable = document.getElementById('env');
+  row(envTable, 'Viewport', window.innerWidth + ' x ' + window.innerHeight + ' CSS px');
+  row(envTable, 'Screen', screen.width + ' x ' + screen.height);
+  row(envTable, 'devicePixelRatio', String(window.devicePixelRatio || 1));
+  row(envTable, 'Touch points', String(navigator.maxTouchPoints || 0));
+  var ua = row(envTable, 'User agent', navigator.userAgent);
+  ua.id = 'ua';
+}());
+</script>
+</body>
+</html>
