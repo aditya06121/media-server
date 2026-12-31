@@ -40,7 +40,15 @@ DEFAULTS = {
         "threads": "2",
         "min_video_bytes": str(50 * 1024 * 1024),
         "quiet_seconds": "120",
-        "flag_codecs": "hevc, av1, vp9, vc1, mpeg2video, wmv3",
+        "flag_codecs": (
+            "hevc, av1, vp9, vc1, "
+            # MPEG-4 Part 2 (XviD/DivX) muxes into MP4 perfectly legally and
+            # then decodes in no modern browser, so it has to be flagged or it
+            # looks ready and silently fails.
+            "mpeg4, msmpeg4v1, msmpeg4v2, msmpeg4v3, "
+            "mpeg1video, mpeg2video, h263, flv1, svq3, rv40, wmv1, wmv2, wmv3, "
+            "dvvideo, theora"
+        ),
     },
     "metadata": {
         "posters": "true",

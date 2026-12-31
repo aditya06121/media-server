@@ -401,6 +401,18 @@ Honest list — all of these need the real hardware:
   that is a source-selection rule, not something the code can fix.
 - **One audio track.** The first audio stream is kept; there is no track
   switcher in the UI.
+- **Old AVI rips will not play.** MPEG-4 Part 2 (XviD/DivX, reported by ffprobe
+  as `mpeg4`), WMV, RealVideo and friends mux into MP4 legally and then decode
+  in no modern browser. They are flagged "may not play" rather than silently
+  served as ready. Since the video is never transcoded, the only fixes are to
+  re-source the file in H.264 or to transcode it yourself, once, by hand:
+
+  ```bash
+  ffmpeg -i old.avi -c:v libx264 -preset veryslow -crf 20 \
+         -c:a aac -ac 2 -b:a 128k -movflags +faststart new.mp4
+  ```
+
+  On a Pi Zero 2 W that runs far slower than real time; do it on a laptop.
 - **Bitmap subtitles** (PGS, VobSub) are skipped — they would need OCR.
 - **No authentication.** The server binds `0.0.0.0:8000` with no login, as
   asked. Worth remembering if the Pi ever gets port-forwarded.
