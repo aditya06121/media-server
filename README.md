@@ -231,17 +231,37 @@ journalctl -u stream-server | grep '^settings:'
 
 ## Where your files end up
 
-By default there is **one copy of each episode, in your download folder**.
+By default there is **one copy of each episode, under one folder**:
 
-A finished download at `~/media/series/Some.Show.S01.1080p.WEB-DL/` is converted
-into `~/media/series/Some Show/Season 01/Some Show - S01E01 - Title.mp4`, and
-once that output has been verified the original is deleted. The torrent is
-removed through the qBittorrent API, which takes its data with it.
+```
+~/media/series/
+├── Some.Show.S01.1080p.WEB-DL-GRP/     <- raw download, deleted once converted
+└── processed/
+    └── Some Show/
+        └── Season 01/
+            └── Some Show - S01E01 - Title.mp4
+```
 
-`library_root` is what controls this. Leave it equal to `download_root` and you
-get the single-copy layout above. Point it somewhere else — another disk, say —
-and converted files go there instead, which is useful but means both copies
-exist until the originals are cleaned up.
+A finished download is converted into `processed/`, and once that output has
+been verified the original is deleted. The torrent is removed through the
+qBittorrent API, which takes its data with it.
+
+`processed/` sits **inside** the download folder on purpose: everything lives
+under one tree, while raw downloads and tidy named files stay clearly apart. A
+destination is always under `processed/` and a source never is, so the two can
+never be the same file. The scan knows to skip `processed/` when it looks for
+new downloads — without that, every converted file would be indexed twice, once
+as a download and once as a library file.
+
+`library_root` is what controls this. Point it at a separate tree — another
+disk, say — and converted files go there instead, which is useful but means both
+copies exist until the originals are cleaned up. Setting it to exactly
+`download_root` also works, but then a converted file and a source file share
+one folder and the pipeline has to work harder to tell them apart: a file at its
+own destination has to be recognised and left alone, cleanup has to be stopped
+from deleting the file it just produced, and a torrent holding its own output
+cannot be removed. Those guards are there and tested, but the nested layout
+means none of them is ever reached.
 
 Two settings decide whether originals are actually removed:
 

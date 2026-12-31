@@ -18,7 +18,7 @@ DEFAULTS = {
     },
     "paths": {
         "download_root": "~/media/series",
-        "library_root": "~/media/series",
+        "library_root": "~/media/series/processed",
         "state_dir": "~/.local/share/stream-server",
         "cache_dir": "~/.cache/stream-server",
     },

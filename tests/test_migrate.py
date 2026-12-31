@@ -58,9 +58,18 @@ class TestApplying(MigrateCase):
     def test_shipped_defaults_are_moved_to_the_new_ones(self):
         migrate.migrate(self.path)
         self.assertEqual(self.value("paths", "library_root"),
-                         self.value("paths", "download_root"))
+                         self.value("paths", "download_root") + "/processed")
         self.assertEqual(self.value("processing", "dry_run"), "false")
         self.assertEqual(self.value("processing", "delete_orphans"), "true")
+
+    def test_the_output_folder_ends_up_inside_the_download_folder(self):
+        """Nested on purpose: one tree, but a source and a destination can
+        never be the same file."""
+        migrate.migrate(self.path)
+        download = Path(self.value("paths", "download_root"))
+        library = Path(self.value("paths", "library_root"))
+        self.assertIn(download, library.parents)
+        self.assertNotEqual(download, library)
 
     def test_running_twice_changes_nothing_further(self):
         migrate.migrate(self.path)
@@ -128,8 +137,10 @@ class TestTheRealExample(unittest.TestCase):
         from stream_server.config import Config
         migrate.migrate(self.path)
         cfg = Config(self.path)
-        self.assertTrue(cfg.single_root)
         self.assertFalse(cfg.dry_run)
+        # Nested, not the same folder: the layout that needs no special cases.
+        self.assertFalse(cfg.single_root)
+        self.assertEqual(cfg.library_root.parent, cfg.download_root)
 
 
 class TestRespectingCustomValues(MigrateCase):

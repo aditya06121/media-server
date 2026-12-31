@@ -254,14 +254,45 @@ class Library:
             data.pop(str(path), None)
 
     # -- discovery ---------------------------------------------------------
-    def iter_video_files(self, root):
-        """Yield (relative parts, absolute path) for every usable video."""
+    def iter_video_files(self, root, exclude=None):
+        """Yield (relative parts, absolute path) for every usable video.
+
+        exclude names directories not to descend into, and defaults to the
+        other media roots.  The output folder normally sits inside the
+        download folder, so walking the downloads would otherwise index every
+        converted file a second time - once as a download and once as a
+        library file - which is the duplicate listing this project began with.
+        """
         root = Path(root)
         if not root.is_dir():
             return
+        try:
+            root_real = Path(os.path.realpath(root))
+        except OSError:
+            return
+        skip = set()
+        for other in (self._roots.values() if exclude is None else exclude):
+            try:
+                other_real = Path(os.path.realpath(str(other)))
+            except OSError:
+                continue
+            if other_real != root_real:
+                skip.add(other_real)
+
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            # Do not descend into our own working directories.
-            dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            # Do not descend into our own working directories, nor into
+            # another root that happens to live inside this one.
+            keep = []
+            for name in dirnames:
+                if name.startswith("."):
+                    continue
+                try:
+                    if Path(os.path.realpath(os.path.join(dirpath, name))) in skip:
+                        continue
+                except OSError:
+                    continue
+                keep.append(name)
+            dirnames[:] = keep
             for filename in filenames:
                 if filename.startswith("."):
                     continue

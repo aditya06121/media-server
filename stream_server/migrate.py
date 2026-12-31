@@ -26,6 +26,7 @@ from pathlib import Path
 log = logging.getLogger("migrate")
 
 DOWNLOAD_ROOT = object()      # sentinel: "whatever download_root is set to"
+PROCESSED_SUBDIR = object()   # sentinel: "a 'processed' folder inside it"
 
 
 class Change:
@@ -39,10 +40,11 @@ class Change:
 MIGRATIONS = [
     {
         "id": "single-copy-in-download-folder",
-        "summary": ("write finished files into the download folder and delete "
-                    "the originals, so each episode exists once"),
+        "summary": ("keep finished files in a 'processed' folder beside the "
+                    "downloads and delete the originals, so each episode "
+                    "exists once"),
         "changes": [
-            Change("paths", "library_root", "~/media/library", DOWNLOAD_ROOT),
+            Change("paths", "library_root", "~/media/library", PROCESSED_SUBDIR),
             Change("processing", "dry_run", "true", "false"),
             # Without this, a file no torrent owns is converted and then the
             # original is kept anyway, which is two copies again - and files
@@ -184,10 +186,13 @@ def migrate(path):
             continue
         for change in migration["changes"]:
             want = change.now
-            if want is DOWNLOAD_ROOT:
-                want = read_option(lines, "paths", "download_root")
-                if not want:
+            if want in (DOWNLOAD_ROOT, PROCESSED_SUBDIR):
+                download_root = read_option(lines, "paths", "download_root")
+                if not download_root:
                     continue
+                want = download_root.rstrip("/")
+                if change.now is PROCESSED_SUBDIR:
+                    want = want + "/processed"
             current = read_option(lines, change.section, change.key)
             if current is None:
                 continue
