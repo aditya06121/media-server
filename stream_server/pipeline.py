@@ -700,14 +700,28 @@ class Pipeline(threading.Thread):
             return
 
         removed = 0
+        already = 0
+        failed = 0
         for path in paths:
             try:
                 os.unlink(path)
                 removed += 1
+            except FileNotFoundError:
+                # Deleted by hand before we got to it.  The goal was for this
+                # file not to be there, and it is not there, so this is the
+                # job being already done - not an error worth alarming anyone
+                # with.
+                already += 1
             except OSError as exc:
+                failed += 1
                 log.error("could not delete %s: %s", path, exc)
-        log.warning("deleted %d original(s), reclaimed %s for %r",
-                    removed, media.human_bytes(total), name)
+        detail = ""
+        if already:
+            detail += f"; {already} already gone"
+        if failed:
+            detail += f"; {failed} could not be deleted"
+        log.warning("deleted %d original(s), reclaimed %s for %r%s",
+                    removed, media.human_bytes(total), name, detail)
         self._cleanup_empty_dirs(paths)
         self._mark_group(group_id, GROUP_CLEANED, note=f"{removed} file(s) deleted")
         self._prune_index(paths)

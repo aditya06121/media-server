@@ -679,3 +679,62 @@ class TestOutputThatMoved(PipelineCase):
         self.assertEqual(reviewed["state"], GROUP_RETAINED)
         self.assertEqual(reviewed["note"], "outputs missing at cleanup")
         self.assertTrue(made[0].exists(), "deleted an original with no output")
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")
+class TestOriginalDeletedByHand(PipelineCase):
+    """A file someone already removed is the job done, not a failure.
+
+    Deleting originals by hand before the server gets to them produced an
+    ERROR per file and a report of "deleted 0 original(s)", which reads like
+    something went wrong when the intended outcome had simply been reached
+    another way.
+
+    These use orphan groups, not torrents: a torrent is cleaned by asking
+    qBittorrent to remove it with its data, so it never unlinks anything
+    itself. An orphan - a file whose torrent is already gone - is the case
+    that reaches the unlink, and the case this actually happened in.
+    """
+
+    overrides = {"processing": {"dry_run": "false", "delete_orphans": "true"}}
+
+    def _orphan(self, name):
+        path = self.cfg.download_root / name
+        generate_video(path, seconds=1)
+        self.pipeline._discover()
+        for _ in range(5):
+            job = self.pipeline._next_pending()
+            if not job:
+                break
+            self.pipeline._process_file(*job)
+        return path
+
+    def test_an_already_gone_original_is_not_logged_as_an_error(self):
+        path = self._orphan("Gone.S01E01.mkv")
+        path.unlink()             # the user got there first
+        with self.assertNoLogs("pipeline", level="ERROR"):
+            self.pipeline._review_groups()
+        self.assertEqual(self.group()["state"], GROUP_CLEANED)
+
+    def test_it_is_reported_as_already_gone_rather_than_deleted(self):
+        path = self._orphan("Gone.S01E02.mkv")
+        path.unlink()
+        with self.assertLogs("pipeline", level="WARNING") as caught:
+            self.pipeline._review_groups()
+        self.assertTrue(any("already gone" in line for line in caught.output),
+                        caught.output)
+
+    def test_a_normal_original_is_still_deleted(self):
+        path = self._orphan("Here.S01E01.mkv")
+        self.pipeline._review_groups()
+        self.assertFalse(path.exists())
+        self.assertEqual(self.group()["state"], GROUP_CLEANED)
+
+    def test_a_file_that_cannot_be_deleted_is_still_an_error(self):
+        path = self._orphan("Stuck.S01E01.mkv")
+        # A directory in its place: unlink fails with something that is not
+        # "already gone", which must stay loud.
+        path.unlink()
+        path.mkdir()
+        with self.assertLogs("pipeline", level="ERROR"):
+            self.pipeline._review_groups()
