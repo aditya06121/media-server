@@ -850,3 +850,41 @@ class TestWorkIsNotRepeated(PipelineCase):
         self.pipeline._discover()
         self.assertIsNotNone(self.pipeline._next_pending(),
                              "the output is gone, so it has to be remade")
+
+
+class TestAbandonedTempFiles(PipelineCase):
+    """A remux killed mid-write leaves a .part file nothing ever reclaims.
+
+    Two of them were sitting in the real library, 307 MiB between them - one
+    from a conversion that failed months of episodes ago, one from a restart.
+    Every interrupted remux leaks roughly an episode's worth of disk.
+    """
+
+    def test_stale_part_files_are_removed_at_startup(self):
+        season = self.cfg.library_root / "Show" / "Season 01"
+        season.mkdir(parents=True, exist_ok=True)
+        stale = season / ".Show - S01E01.mp4.part"
+        stale.write_bytes(b"x" * 4096)
+
+        self.pipeline._sweep_part_files()
+
+        self.assertFalse(stale.exists(), "the abandoned temp file was kept")
+
+    def test_real_outputs_are_left_alone(self):
+        season = self.cfg.library_root / "Show" / "Season 01"
+        season.mkdir(parents=True, exist_ok=True)
+        keep = season / "Show - S01E02.mp4"
+        keep.write_bytes(b"x" * 4096)
+        # A visible file that merely ends in .part is not ours.
+        odd = season / "notes.part"
+        odd.write_bytes(b"x" * 16)
+
+        self.pipeline._sweep_part_files()
+
+        self.assertTrue(keep.exists(), "a finished output was deleted")
+        self.assertTrue(odd.exists(), "an unrelated file was deleted")
+
+    def test_it_survives_a_missing_library_root(self):
+        import shutil
+        shutil.rmtree(self.cfg.library_root, ignore_errors=True)
+        self.pipeline._sweep_part_files()        # must not raise

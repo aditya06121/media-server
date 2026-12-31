@@ -75,6 +75,38 @@ class Pipeline(threading.Thread):
         # A restart during a remux leaves the record saying "processing" with
         # no worker behind it, and nothing downstream will ever clear it.
         self.lib.clear_stale_processing()
+        self._sweep_part_files()
+
+    def _sweep_part_files(self):
+        """Delete temp files left behind by a remux that never finished.
+
+        A remux writes to ".<name>.part" and only then replaces the real file.
+        Killed in between - a restart, an OOM, a power cut - that temp file is
+        left for good, roughly the size of an episode each time, and nothing
+        ever looks at it again.  No worker exists yet at this point, so every
+        .part file in the output tree is by definition abandoned.
+        """
+        freed = 0
+        count = 0
+        for root in (self.cfg.library_root, self.cfg.variant_dir):
+            if not root or not os.path.isdir(root):
+                continue
+            for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
+                for name in filenames:
+                    if not (name.startswith(".") and name.endswith(".part")):
+                        continue
+                    path = os.path.join(dirpath, name)
+                    try:
+                        size = os.path.getsize(path)
+                        os.unlink(path)
+                    except OSError as exc:
+                        log.warning("could not remove stale %s: %s", name, exc)
+                        continue
+                    freed += size
+                    count += 1
+        if count:
+            log.warning("removed %d abandoned temp file(s), reclaimed %s",
+                        count, media.human_bytes(freed))
 
     # -- public API --------------------------------------------------------
     def stop(self):
