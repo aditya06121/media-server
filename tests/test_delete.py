@@ -28,7 +28,10 @@ class DeleteCase(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def _title(self, vid="a" * 12, name="Show - S01E01.mp4", root="library"):
+    def _title(self, vid="a" * 12, name="Show - S01E01.mp4", root="library",
+               episode=1):
+        """episode must match the name: two records claiming the same episode
+        are two copies of one title, and deleting it takes both."""
         base = self.cfg.library_root if root == "library" else self.cfg.download_root
         path = base / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -36,7 +39,7 @@ class DeleteCase(unittest.TestCase):
         self.lib.put(vid, {
             "root": root, "path": str(path), "rel": name, "filename": name,
             "kind": "series", "title": "Show", "series_title": "Show",
-            "season": 1, "episode": 1, "status": "ready", "size": 2048,
+            "season": 1, "episode": episode, "status": "ready", "size": 2048,
         })
         return path
 
@@ -71,7 +74,7 @@ class TestDeleteOneTitle(DeleteCase):
         self.assertIsNone(self.lib.get("b" * 12))
 
     def test_an_unrelated_title_is_untouched(self):
-        keep = self._title("c" * 12, "Show - S01E02.mp4")
+        keep = self._title("c" * 12, "Show - S01E02.mp4", episode=2)
         self._title("a" * 12)
         self.lib.delete("a" * 12)
         self.assertTrue(keep.exists())
@@ -136,7 +139,7 @@ class TestDeleteStaysInBounds(DeleteCase):
         self.assertTrue(outside.exists())
 
     def test_a_variant_path_outside_the_variant_dir_is_refused(self):
-        kept = self._title("c" * 12, "Show - S01E02.mp4")
+        kept = self._title("c" * 12, "Show - S01E02.mp4", episode=2)
         self._title("a" * 12)
         # Pointing one title's variant at another title's video file.
         self.lib.put("a" * 12, variant_path=str(kept))
@@ -276,3 +279,92 @@ class TestDeleteThroughTheApi(unittest.TestCase):
         status, result = self._post({"vids": [self.vids[0], "f" * 12]})
         self.assertEqual(status, 200)
         self.assertEqual(result["titles"], 1)
+
+
+class TestDuplicateCopies(DeleteCase):
+    """Two finished copies of one episode must behave as one title.
+
+    The grid collapses them into a single row and only ever hands out the
+    winner's id, so deleting "the episode" used to leave the loser on disk -
+    unreachable, and back in the grid the moment the winner was gone.  This
+    is what happened with the XviD and WEB-DL copies of Season 2.
+    """
+
+    def test_deleting_an_episode_takes_every_copy(self):
+        new = self._title("a" * 12, "Show - S01E01 - Pilot.mp4")
+        old = self._title("b" * 12, "Show - S01E01.mp4")
+
+        removed, freed = self.lib.delete("a" * 12)
+
+        self.assertFalse(new.exists())
+        self.assertFalse(old.exists(), "the older copy was left on disk")
+        self.assertEqual(freed, 2048 * 2)
+        self.assertIsNone(self.lib.get("b" * 12))
+
+    def test_a_different_episode_is_not_a_copy(self):
+        keep = self._title("c" * 12, "Show - S01E02.mp4", episode=2)
+        self._title("a" * 12)
+        self.lib.delete("a" * 12)
+        self.assertTrue(keep.exists())
+
+    def test_untitled_records_are_never_treated_as_copies(self):
+        """A title that did not parse must not match every other one."""
+        for vid, name in (("a" * 12, "one.mp4"), ("b" * 12, "two.mp4")):
+            path = self.cfg.library_root / name
+            path.write_bytes(b"x" * 2048)
+            self.lib.put(vid, {"root": "library", "path": str(path),
+                               "rel": name, "filename": name,
+                               "kind": "movie", "title": "", "status": "ready",
+                               "size": 2048})
+        self.lib.delete("a" * 12)
+        self.assertTrue((self.cfg.library_root / "two.mp4").exists(),
+                        "an unrelated untitled file was deleted")
+
+    def test_delete_can_be_told_to_spare_an_id(self):
+        keep = self._title("a" * 12, "Show - S01E01 - Pilot.mp4")
+        self._title("b" * 12, "Show - S01E01.mp4")
+        self.lib.delete("b" * 12, exclude={"a" * 12})
+        self.assertTrue(keep.exists(), "the excluded copy was deleted")
+        self.assertIsNotNone(self.lib.get("a" * 12))
+
+    def test_duplicate_outputs_ignores_sources(self):
+        self._title("a" * 12, "Show - S01E01.mp4")
+        self._title("b" * 12, "Show.S01E01.mkv", root="downloads")
+        self.assertEqual(self.lib.duplicate_outputs("a" * 12), [])
+
+
+class TestWhichCopyWins(DeleteCase):
+    """The grid must show the same copy every time it is asked."""
+
+    def test_the_newer_copy_wins_a_tie(self):
+        self._title("a" * 12, "Show - S01E01.mp4")
+        self._title("b" * 12, "Show - S01E01 - Pilot.mp4")
+        self.lib.put("a" * 12, mtime=1000)
+        self.lib.put("b" * 12, mtime=2000)
+
+        winners = [r["vid"] for r in self.lib.visible_items().values()]
+        self.assertIn("b" * 12, winners)
+        self.assertNotIn("a" * 12, winners)
+
+    def test_the_answer_does_not_change_between_calls(self):
+        self._title("a" * 12, "Show - S01E01.mp4")
+        self._title("b" * 12, "Show - S01E01 - Pilot.mp4")
+        # Identical in every ranked field but the id.
+        for vid in ("a" * 12, "b" * 12):
+            self.lib.put(vid, mtime=1234)
+
+        first = sorted(r["vid"] for r in self.lib.visible_items().values())
+        for _ in range(5):
+            self.assertEqual(
+                sorted(r["vid"] for r in self.lib.visible_items().values()),
+                first, "the winner changed between calls")
+
+    def test_a_playable_copy_beats_a_flagged_one(self):
+        self._title("a" * 12, "Show - S01E01.mp4")
+        self._title("b" * 12, "Show - S01E01 - Pilot.mp4")
+        # The flagged one is newer, and must still lose.
+        self.lib.put("a" * 12, status="ready", mtime=1000)
+        self.lib.put("b" * 12, status="may_not_play", mtime=9999)
+
+        winners = [r["vid"] for r in self.lib.visible_items().values()]
+        self.assertIn("a" * 12, winners)

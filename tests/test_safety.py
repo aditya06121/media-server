@@ -888,3 +888,74 @@ class TestAbandonedTempFiles(PipelineCase):
         import shutil
         shutil.rmtree(self.cfg.library_root, ignore_errors=True)
         self.pipeline._sweep_part_files()        # must not raise
+
+
+class TestOlderCopyIsRetired(PipelineCase):
+    """A second rip of an episode replaces the first instead of joining it.
+
+    Output names carry the episode title when the source filename gave one,
+    so the same episode from two rips lands on two different paths and both
+    survive.  That is how Season 2 ended up with an XviD copy named
+    "- S02E01.mp4" beside a WEB-DL copy named "- S02E01 - Charlie Gets
+    Crippled.mp4", each about 250 MB, with only one of them reachable.
+    """
+
+    overrides = {"processing": {"dry_run": "false", "delete_orphans": "true"}}
+
+    def _process(self, name):
+        path = self.cfg.download_root / name
+        generate_video(path, seconds=1)
+        self.pipeline._discover()
+        for _ in range(5):
+            job = self.pipeline._next_pending()
+            if not job:
+                break
+            self.pipeline._process_file(*job)
+        return path
+
+    def _outputs(self):
+        return sorted(p.name for p in self.cfg.library_root.rglob("*.mp4"))
+
+    def test_the_second_rip_replaces_the_first(self):
+        self._process("Show.S01E01.DVDRip.mkv")
+        first = self._outputs()
+        self.assertEqual(len(first), 1, first)
+
+        self._process("Show.S01E01.Pilot.1080p.WEB-DL.mkv")
+        after = self._outputs()
+
+        self.assertEqual(len(after), 1,
+                         "both copies of the episode are on disk: %s" % after)
+
+    def test_the_better_name_is_the_one_kept(self):
+        self._process("Show.S01E01.DVDRip.mkv")
+        self._process("Show.S01E01.Pilot.1080p.WEB-DL.mkv")
+        kept = self._outputs()
+        self.assertEqual(len(kept), 1, kept)
+        self.assertIn("Pilot", kept[0],
+                      "the copy with the episode title should be the survivor")
+
+    def test_a_different_episode_is_not_retired(self):
+        self._process("Show.S01E01.DVDRip.mkv")
+        self._process("Show.S01E02.DVDRip.mkv")
+        self.assertEqual(len(self._outputs()), 2,
+                         "a different episode was treated as a duplicate")
+
+    def test_the_replacements_own_source_is_spared(self):
+        """Retiring the old copy must not reach the new copy's original.
+
+        Whether that original is kept is the pipeline's decision - dry run,
+        a torrent still seeding, a group retained after a failure.  Retiring
+        a duplicate has no business overruling it.
+        """
+        self._process("Show.S01E01.DVDRip.mkv")
+        new_source = self.cfg.download_root / "Show.S01E01.Pilot.1080p.WEB-DL.mkv"
+        generate_video(new_source, seconds=1)
+        self.pipeline._discover()
+        job = self.pipeline._next_pending()
+        self.pipeline._process_file(*job)
+
+        # The group has not been reviewed yet, so this source is still the
+        # pipeline's to keep or delete.
+        self.assertTrue(new_source.exists(),
+                        "the new copy's own original was deleted by the retire step")

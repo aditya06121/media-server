@@ -371,10 +371,11 @@
    * cleaned up. */
   function askDeleteEpisode(episode, label) {
     confirmDelete('Delete this episode?', [
-      el('span', { text: 'This permanently deletes the video file for ' }),
+      el('span', { text: 'This permanently deletes every copy of ' }),
       el('strong', { text: label }),
-      el('span', { text: ', along with its subtitles and your saved position. '
-        + 'It cannot be undone, and there is nothing to re-download it from.' })
+      el('span', { text: ' \u2014 the video file, any older copy of the same '
+        + 'episode, its subtitles and your saved position. It cannot be undone, '
+        + 'and there is nothing to re-download it from.' })
     ], 'Delete episode', function () {
       deleteVids([episode.vid], label);
     });
@@ -388,7 +389,8 @@
       el('strong', { text: vids.length + ' episode' + (vids.length === 1 ? '' : 's') }),
       el('span', { text: ' of ' }),
       el('strong', { text: name }),
-      el('span', { text: '. The video files go, not just the listing. It cannot be undone.' })
+      el('span', { text: '. Every copy of every episode goes, not just the '
+        + 'listing. It cannot be undone.' })
     ], 'Delete ' + vids.length + ' episodes', function () {
       deleteVids(vids, name);
     });

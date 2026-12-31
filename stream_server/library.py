@@ -358,7 +358,7 @@ class Library:
             return make_vid(label, str(rel).replace(os.sep, "/"))
         return None
 
-    def related_vids(self, vid):
+    def related_vids(self, vid, exclude=()):
         """A title's own record plus any record it superseded.
 
         An episode normally has two records: the source that was processed and
@@ -371,13 +371,56 @@ class Library:
             if vid not in items:
                 return []
             found = [vid]
+            # Never travel through an excluded id either: sparing a copy but
+            # taking the source it was made from is not sparing it.
+            keep = {str(item) for item in exclude}
+            target = self._identity(items[vid])
             for other, record in items.items():
-                if other != vid and record.get("replaced_by") == vid:
+                if other == vid or other in keep:
+                    continue
+                # The source this copy replaced.
+                if record.get("replaced_by") == vid:
                     found.append(other)
+                    continue
+                # Another copy of the same episode.  The grid collapses these
+                # into one row and only ever hands out the winner's id, so
+                # without this "delete the episode" leaves the loser on disk
+                # and it reappears in the grid the moment the winner is gone.
+                if (self._identity_is_specific(target)
+                        and self._identity(record) == target):
+                    found.append(other)
+                    for third, candidate in items.items():
+                        if (third not in found and third not in keep
+                                and candidate.get("replaced_by") == other):
+                            found.append(third)
         return found
 
-    def delete(self, vid):
+    def duplicate_outputs(self, vid):
+        """Other finished copies of the same title as vid.
+
+        Only library files: an unprocessed source in the download folder is
+        the pipeline's own business and is cleaned up with its group.
+        """
+        with self.index.mutate() as data:
+            items = data["items"]
+            record = items.get(vid)
+            if not record:
+                return []
+            target = self._identity(record)
+            if not self._identity_is_specific(target):
+                return []
+            return [other for other, candidate in items.items()
+                    if other != vid
+                    and candidate.get("root") == "library"
+                    and self._identity(candidate) == target]
+
+    def delete(self, vid, exclude=()):
         """Delete a title's files and forget it.
+
+        exclude names ids this call must never touch.  Deleting a copy now
+        follows the other copies of the same episode, so retiring an older
+        copy would otherwise reach straight back to the replacement that just
+        superseded it and delete that too.
 
         Returns (paths removed, bytes reclaimed).  Every path is re-validated
         against the media roots before it is touched, so a tampered index
@@ -388,7 +431,10 @@ class Library:
         freed = 0
         directories = set()
 
-        for related in self.related_vids(vid):
+        keep = {str(item) for item in exclude}
+        for related in self.related_vids(vid, exclude=keep):
+            if related in keep:
+                continue
             record = self.get(related) or {}
 
             for key in ("path", "variant_path"):
@@ -680,9 +726,32 @@ class Library:
             return ("movie", normalize_key(name), record.get("year"))
         return ("unknown", record["vid"])
 
+    @staticmethod
+    def _identity_is_specific(identity):
+        """Whether an identity really names a title, rather than a gap.
+
+        A record whose title did not parse yields ("movie", "", None) or
+        ("series", "", 1, 1, None) - and every other such record yields the
+        same thing.  Treating those as the same title would collapse
+        unrelated files into one row and, far worse, let deleting one take
+        all of them.
+        """
+        return len(identity) > 1 and identity[0] != "unknown" and bool(identity[1])
+
     def _rank(self, record):
+        """How good a copy this is.  Must be a total order.
+
+        Comparing on score alone left ties - two finished library files of the
+        same episode score identically - and the winner was then whichever
+        dict iteration reached first, so which copy you saw could change from
+        one restart to the next.  Newer wins a tie, on the grounds that the
+        copy you most recently chose to download is the one you want, and the
+        id settles it after that so the answer is always the same.
+        """
         return (self._ROOT_RANK.get(record.get("root"), 0) * 10
-                + self._STATUS_RANK.get(record.get("status"), 0))
+                + self._STATUS_RANK.get(record.get("status"), 0),
+                record.get("mtime") or 0,
+                record.get("vid") or "")
 
     def visible_items(self):
         """Index entries minus superseded originals and duplicates.
@@ -697,6 +766,8 @@ class Library:
             if replacement and replacement in items and replacement != record["vid"]:
                 continue                 # a processed copy supersedes this one
             key = self._identity(record)
+            if not self._identity_is_specific(key):
+                key = ("unknown", record["vid"])   # never merge a gap
             incumbent = best.get(key)
             if incumbent is None or self._rank(record) > self._rank(incumbent):
                 best[key] = record

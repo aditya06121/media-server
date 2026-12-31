@@ -577,12 +577,42 @@ class Pipeline(threading.Thread):
         # The output is a new file in the library root; index it under its own
         # id and point the old record at it.
         out_vid = self._index_output(dest, record, tracks, flagged)
+        self._retire_superseded(out_vid, dest)
         self._set_file(group_id, source_path,
                        status=FILE_FLAGGED if flagged else FILE_DONE,
                        output=str(dest), out_vid=out_vid, reason="")
         self.lib.put(vid, status=STATUS_MAY_NOT_PLAY if flagged else STATUS_READY,
                      replaced_by=out_vid)
         self._record_done(source_path, dest)
+
+    def _retire_superseded(self, out_vid, dest):
+        """Delete an older copy of the same episode this output replaces.
+
+        Output names carry the episode title when the filename gave one, so
+        two rips of one episode land on two different paths and both survive -
+        the grid collapses them into a single row and only ever hands out the
+        winner, leaving the other on disk with no way to reach it.  Rather
+        than flatten the names, which are worth having, the new copy retires
+        the old one.
+
+        This runs only after the new output has been verified and moved into
+        place, so a failed conversion can never cost you the copy you had.
+        """
+        superseded = self.lib.duplicate_outputs(out_vid)
+        if not superseded:
+            return
+        # The replacement and anything it was made from are off limits.
+        spare = set(self.lib.related_vids(out_vid, exclude=superseded))
+        spare.add(out_vid)
+        for other in superseded:
+            record = self.lib.get(other) or {}
+            path = record.get("path")
+            if not path or self._same_file(path, dest):
+                continue
+            removed, freed = self.lib.delete(other, exclude=spare)
+            if removed:
+                log.warning("replaced an older copy of %s, reclaimed %s",
+                            Path(dest).name, media.human_bytes(freed))
 
     def _index_source(self, source):
         """Make sure a source file has an index entry, and return its vid."""
