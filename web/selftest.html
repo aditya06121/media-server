@@ -108,6 +108,13 @@ this browser reports, which is what nav.js matches on.</p>
   has('playbackRate', typeof video.playbackRate === 'number');
   has('preservesPitch', 'preservesPitch' in video);
   has('textTracks (WebVTT)', !!video.textTracks && !!window.VTTCue);
+  /* The whole reason the audio track switcher rewrites the file instead of
+     switching inside the player. If this ever says yes on this device, the
+     switch could be made instant here. */
+  has('audioTracks (in-player audio switching)', !!video.audioTracks,
+      video.audioTracks
+        ? 'yes - switching could be instant'
+        : 'no - switching builds a copy on the server');
   has('requestFullscreen', !!(document.documentElement.requestFullscreen ||
                               document.documentElement.webkitRequestFullscreen));
   has('video.webkitEnterFullscreen', !!video.webkitEnterFullscreen);
