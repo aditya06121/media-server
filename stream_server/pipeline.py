@@ -515,6 +515,24 @@ class Pipeline(threading.Thread):
             tracks, skipped = [], []
         self.lib.put(vid, subtitles=tracks, subtitles_skipped=skipped)
 
+        # 2a-bis. Already converted, through some other group.
+        #     Registration consults the done map, but only for files it is
+        #     adding; an entry already sitting at pending is never looked at
+        #     again.  A file can be queued in one group and converted in
+        #     another - a torrent removed from qBittorrent mid-run leaves its
+        #     files unowned, so they are registered again as orphans while
+        #     the torrent group is still working through them - and it would
+        #     then be converted a second time, for nothing.
+        settled = self._already_done(source_path)
+        if settled and not self._same_file(settled, source_path):
+            out_vid = self.lib.vid_for(settled)
+            self._set_file(group_id, source_path, status=FILE_DONE,
+                           output=settled, out_vid=out_vid,
+                           reason="already converted")
+            log.info("%s was already converted; not doing it again",
+                     source.name)
+            return
+
         # 2b. Already where it belongs.  This happens when finished files are
         #     written into the download folder: the output path and the source
         #     path are the same file.  Remuxing would write it through a temp
@@ -813,6 +831,28 @@ class Pipeline(threading.Thread):
 
         self._cleanup(group_id, kind, name, torrent_hash, deletable)
 
+    def _torrent_exists(self, torrent_hash):
+        """Whether qBittorrent still knows this torrent.
+
+        Cleanup of a torrent group asks qBittorrent to remove the torrent
+        along with its data.  If the torrent is already gone - removed by
+        hand once the download finished, which is the normal thing to do -
+        that call quietly does nothing, the group is marked cleaned, and the
+        originals are never deleted.  They then sit in the download folder
+        until discovery files them as orphans, which is a long way round to
+        an outcome that should have happened here.
+        """
+        try:
+            torrents = self.client.torrents()
+        except QbtError as exc:
+            # Unknown is not the same as gone: say it is still there, so the
+            # API path is tried and a real failure is reported as one.
+            log.warning("could not list torrents (%s); assuming %s still exists",
+                        exc, torrent_hash[:12])
+            return True
+        return any((t.get("hash") or "").lower() == torrent_hash.lower()
+                   for t in torrents)
+
     def _cleanup(self, group_id, kind, name, torrent_hash, paths):
         """Remove the originals.  The only destructive code in the project."""
         total = 0
@@ -833,7 +873,7 @@ class Pipeline(threading.Thread):
             self._mark_group(group_id, GROUP_RETAINED, note="dry run")
             return
 
-        if kind == "torrent" and torrent_hash:
+        if kind == "torrent" and torrent_hash and self._torrent_exists(torrent_hash):
             # deleteFiles=true removes the torrent AND its data in one call.
             try:
                 self.client.delete(torrent_hash, delete_files=True)

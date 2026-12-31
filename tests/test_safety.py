@@ -959,3 +959,91 @@ class TestOlderCopyIsRetired(PipelineCase):
         # pipeline's to keep or delete.
         self.assertTrue(new_source.exists(),
                         "the new copy's own original was deleted by the retire step")
+
+
+class TestQueuedTwice(PipelineCase):
+    """The same file can be queued in two groups at once.
+
+    Remove a torrent from qBittorrent once it has downloaded - the normal
+    thing to do - and its files belong to nobody, so discovery registers them
+    again as orphans while the torrent group is still working through them.
+    Registration consults the done map, but only for files it is adding; an
+    entry already at pending is never looked at again, so the file gets
+    converted a second time for nothing.  On a Pi Zero that is an hour of CPU
+    per season, and it blocked on a full disk instead.
+    """
+
+    overrides = {"processing": {"dry_run": "false", "delete_orphans": "true"}}
+
+    def test_a_file_converted_elsewhere_is_not_converted_again(self):
+        content, made = self.make_torrent("Show.S01.WEB-DL", [
+            ("Show.S01E01.WEB-DL.mkv", {"seconds": 1}),
+        ])
+        self.pipeline._discover()
+        job = self.pipeline._next_pending()
+        self.pipeline._process_file(*job)
+
+        # A second group lays claim to the same file, as an orphan would.
+        self.pipeline._register_group(
+            group_id="orphan:duplicate", kind="orphan", name="dup",
+            torrent_hash=None, files=[str(made[0])])
+        with self.pipeline.state.mutate() as data:
+            data["groups"]["orphan:duplicate"]["files"][str(made[0])] = {
+                "status": "pending"}        # as it would be if queued first
+
+        calls = []
+        real = media.run
+        def spy(command, **kwargs):
+            calls.append(command)
+            return real(command, **kwargs)
+        media.run = spy
+        try:
+            self.pipeline._process_file("orphan:duplicate", str(made[0]))
+        finally:
+            media.run = real
+
+        remux = [c for c in calls if any("-c:v" in str(part) for part in c)]
+        self.assertEqual(remux, [], "the file was remuxed a second time")
+        with self.pipeline.state.mutate() as data:
+            entry = data["groups"]["orphan:duplicate"]["files"][str(made[0])]
+        self.assertEqual(entry["status"], "done")
+        self.assertEqual(entry.get("reason"), "already converted")
+
+
+class TestVanishedTorrentCleanup(PipelineCase):
+    """A torrent removed by hand cannot take its files with it.
+
+    Cleanup asks qBittorrent to remove the torrent along with its data.  When
+    the torrent is already gone that call does nothing, the group is marked
+    cleaned, and the originals stay on disk - which is how Season 2's sources
+    survived their own cleanup and came back as orphans.
+    """
+
+    overrides = {"processing": {"dry_run": "false", "delete_orphans": "true"}}
+
+    def test_the_originals_are_deleted_anyway(self):
+        content, made = self.make_torrent("Show.S01.WEB-DL", [
+            ("Show.S01E01.WEB-DL.mkv", {"seconds": 1}),
+        ])
+        self.pipeline._discover()
+        job = self.pipeline._next_pending()
+        self.pipeline._process_file(*job)
+
+        # Removed from qBittorrent before cleanup runs.
+        self.client.torrent_list.clear()
+        self.pipeline._review_groups()
+
+        self.assertFalse(made[0].exists(),
+                         "the original outlived its own cleanup")
+
+    def test_a_live_torrent_still_goes_through_the_api(self):
+        content, made = self.make_torrent("Show.S01.WEB-DL", [
+            ("Show.S01E02.WEB-DL.mkv", {"seconds": 1}),
+        ])
+        self.pipeline._discover()
+        job = self.pipeline._next_pending()
+        self.pipeline._process_file(*job)
+        self.pipeline._review_groups()
+
+        self.assertTrue(self.client.deleted,
+                        "a live torrent should be removed through the API")
