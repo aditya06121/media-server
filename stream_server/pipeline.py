@@ -617,8 +617,24 @@ class Pipeline(threading.Thread):
         missing = []
         for path, entry in files.items():
             output = entry.get("output")
-            if not output or not os.path.isfile(output) or os.path.getsize(output) == 0:
-                missing.append(path)
+            try:
+                if output and os.path.getsize(output) > 0:
+                    continue
+            except OSError:
+                pass
+            # The output may simply have moved - a migration that changes
+            # library_root relocates it, and the recorded path then points at
+            # where it used to be.  The index is what tracks where a file is
+            # now, so ask it before declaring the output gone and keeping
+            # originals that are in fact safely converted.
+            out_vid = entry.get("out_vid")
+            relocated = self.lib.path_for(out_vid) if out_vid else None
+            if relocated is not None and relocated.stat().st_size > 0:
+                self._set_file(group_id, path, output=str(relocated))
+                files[path] = dict(entry, output=str(relocated))
+                log.info("output for %s moved to %s", Path(path).name, relocated)
+                continue
+            missing.append(path)
         if missing:
             log.error("group %r: %d output(s) missing at cleanup time; keeping everything",
                       name, len(missing))

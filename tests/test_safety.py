@@ -5,6 +5,7 @@ wrong answer here loses someone's files.  The pipeline is driven step by step
 rather than through its thread, so each decision is observable.
 """
 
+import os
 import shutil
 import tempfile
 import unittest
@@ -608,3 +609,73 @@ class TestReconsideringRetainedGroups(unittest.TestCase):
         self.cfg.dry_run = False
         self.pipeline._reconsider_retained()
         self.assertEqual(self._state("g6"), GROUP_CLEANED)
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")
+class TestOutputThatMoved(PipelineCase):
+    """A converted file that has been relocated is still a converted file.
+
+    Changing library_root moves the outputs, which leaves the path recorded
+    against the group pointing at where the file used to be. Taking that at
+    face value would mean keeping originals that are in fact safely converted,
+    which is the duplication the move was meant to end.
+    """
+
+    overrides = {"processing": {"dry_run": "true"}}
+
+    def test_review_follows_the_output_to_its_new_home(self):
+        content, made = self.make_torrent("Show.S01", [
+            ("Show.S01E01.mkv", {"seconds": 1}),
+        ])
+        self.pipeline._discover()
+        self.drain()
+        group = self.group()
+        entry = next(iter(group["files"].values()))
+        original_output = Path(entry["output"])
+        self.assertTrue(original_output.is_file())
+
+        # Move it the way a library_root migration would, and reindex.
+        moved_root = self.root / "moved"
+        moved_root.mkdir()
+        relative = original_output.relative_to(self.cfg.library_root)
+        destination = moved_root / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(original_output), str(destination))
+        self.cfg.library_root = moved_root
+        self.lib._roots["library"] = moved_root
+        self.lib.scan(resolve_online=False)
+
+        # Dry run off, so the group is re-opened and reviewed again.
+        self.cfg.dry_run = False
+        self.pipeline._reconsider_retained()
+        self.pipeline._review_groups()
+
+        reviewed = self.group()
+        self.assertEqual(reviewed["state"], GROUP_CLEANED, reviewed.get("note"))
+        # A torrent group is cleaned through the API, which takes the data with
+        # it; the fake client records the call rather than unlinking.
+        self.assertEqual(len(self.client.deleted), 1, "the torrent was kept")
+        self.assertTrue(destination.is_file(), "the converted file was deleted")
+        self.assertEqual(
+            os.path.realpath(reviewed["files"][str(made[0])]["output"]),
+            os.path.realpath(destination),
+            "the moved output was not recorded")
+
+    def test_an_output_that_is_really_gone_still_keeps_the_originals(self):
+        content, made = self.make_torrent("Show.S02", [
+            ("Show.S02E01.mkv", {"seconds": 1}),
+        ])
+        self.pipeline._discover()
+        self.drain()
+        entry = next(iter(self.group()["files"].values()))
+        Path(entry["output"]).unlink()
+        self.lib.scan(resolve_online=False)
+
+        self.cfg.dry_run = False
+        self.pipeline._reconsider_retained()
+        self.pipeline._review_groups()
+
+        reviewed = self.group()
+        self.assertEqual(reviewed["state"], GROUP_RETAINED)
+        self.assertEqual(reviewed["note"], "outputs missing at cleanup")
+        self.assertTrue(made[0].exists(), "deleted an original with no output")
