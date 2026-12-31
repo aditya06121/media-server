@@ -166,6 +166,13 @@ class Pipeline(threading.Thread):
         if time.monotonic() - self.last_poll >= self.cfg.poll_interval:
             self.last_poll = time.monotonic()
             self._safe(self._discover)
+            # Review every poll, not only after a conversion.  A group can
+            # become fully accounted for without this run converting
+            # anything - every file in it was already done, so registration
+            # settles it on the spot - and then there is no conversion to
+            # hang the review off.  Those groups would stay active forever
+            # and their redundant originals would never be reclaimed.
+            self._safe(self._review_groups)
 
         job = self._next_pending()
         if job:

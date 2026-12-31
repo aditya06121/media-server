@@ -811,6 +811,29 @@ class TestWorkIsNotRepeated(PipelineCase):
         self.assertIsNotNone(self.pipeline._next_pending(),
                              "a re-downloaded file must be converted again")
 
+    def test_a_group_settled_without_conversion_is_still_reviewed(self):
+        """All files already done means no conversion to hang the review off.
+
+        Review used to run only after a file was converted, so a group whose
+        every file was settled at registration stayed active for good and its
+        redundant originals were never reclaimed.
+        """
+        content, made = self.make_torrent("Show.S01.WEB-DL", [
+            ("Show.S01E05.WEB-DL.mkv", {"seconds": 1}),
+        ])
+        self._run_everything()
+        self.client.torrent_list.clear()
+
+        self.pipeline.last_poll = float("-inf")
+        self.pipeline._tick()
+
+        with self.pipeline.state.mutate() as data:
+            states = [g.get("state") for gid, g in data["groups"].items()
+                      if gid.startswith("orphan:")]
+        self.assertTrue(states, "no orphan group was registered")
+        self.assertNotIn("active", states,
+                         "the group was never reviewed, so its original stays")
+
     def test_a_deleted_output_means_the_work_is_not_done(self):
         self.make_torrent("Show.S01.WEB-DL", [
             ("Show.S01E04.WEB-DL.mkv", {"seconds": 1}),
