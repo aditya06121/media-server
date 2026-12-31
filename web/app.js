@@ -1035,66 +1035,110 @@
 
   function openAudioPanel() {
     var player = state.player;
-    var current = (player.item && player.item.audio_delay_ms) || 0;
-    var buttons = DELAYS.map(function (ms) {
-      return el('button', {
-        cls: 'ctl' + (ms === current ? ' primary' : ''),
+    var item = player.item || {};
+    var tracks = item.audio_tracks || [];
+    var currentTrack = item.audio_track || 0;
+    var currentDelay = item.audio_delay_ms || 0;
+    var nodes = [];
+
+    /* Only worth showing when there is something to choose between. */
+    if (tracks.length > 1) {
+      nodes.push(el('div', { cls: 'panelrow', text: 'Audio track' }));
+      tracks.forEach(function (track) {
+        nodes.push(el('button', {
+          cls: 'ctl' + (track.track === currentTrack ? ' primary' : ''),
+          'data-nav': '', tabindex: '0', type: 'button',
+          text: (track.track + 1) + '. ' + track.label,
+          on: { click: function () { applyAudioTrack(track); } }
+        }));
+      });
+    }
+
+    nodes.push(el('div', { cls: 'panelrow', text: 'Sync' }));
+    DELAYS.forEach(function (ms) {
+      nodes.push(el('button', {
+        cls: 'ctl' + (ms === currentDelay ? ' primary' : ''),
         'data-nav': '', tabindex: '0', type: 'button',
         text: ms === 0 ? 'In sync' : (ms > 0 ? '+' : '') + (ms / 1000) + 's',
         on: { click: function () { applyAudioDelay(ms); } }
-      });
+      }));
     });
-    panelOpen('Audio delay',
-      buttons,
-      'Positive delays the audio, negative pulls it earlier. A shifted copy is '
-      + 'built in the background; the video stream is never re-encoded. '
-      + 'Your place in the episode is kept.');
+
+    var note = 'Positive delays the audio, negative pulls it earlier. Your '
+      + 'place in the episode is kept and the video is never re-encoded.';
+    if (tracks.length > 1) {
+      note = 'This episode has ' + tracks.length + ' audio tracks. Switching '
+        + 'builds a copy that plays the one you pick, which takes a moment. '
+        + note;
+    }
+    panelOpen('Audio', nodes, note);
   }
 
   function applyAudioDelay(ms) {
+    applyAudioChange(
+      '/api/audio-delay', { vid: state.player.vid, ms: ms },
+      function (item) { return (item.audio_delay_ms || 0) === ms; },
+      ms === 0 ? 'Removing the audio delay\u2026'
+        : 'Preparing a copy with ' + (ms / 1000) + 's delay\u2026',
+      ms === 0 ? 'Audio back in sync' : 'Audio delay ' + (ms / 1000) + 's applied');
+  }
+
+  function applyAudioTrack(track) {
+    applyAudioChange(
+      '/api/audio-track', { vid: state.player.vid, track: track.track },
+      function (item) { return (item.audio_track || 0) === track.track; },
+      'Switching to ' + track.label + '\u2026',
+      'Now playing ' + track.label);
+  }
+
+  /* Both audio changes work the same way: ask the server for a copy, wait for
+   * the record to say it is ready, then reload the same URL at the same
+   * position.  They share one variant file on the server, so they also share
+   * this. */
+  function applyAudioChange(path, body, matches, pending, settled) {
     var player = state.player;
     var video = $('video');
     var position = video.currentTime;
     var wasPlaying = !video.paused;
     panelClose();
-    toast(ms === 0 ? 'Removing the audio delay\u2026' : 'Preparing a copy with ' + (ms / 1000) + 's delay\u2026', 6000);
+    toast(pending, 6000);
 
-    api('/api/audio-delay', { method: 'POST', body: { vid: player.vid, ms: ms } })
-      .then(function () { waitForDelay(ms, position, wasPlaying, 0); })
+    api(path, { method: 'POST', body: body })
+      .then(function () {
+        waitForVariant(player, matches, position, wasPlaying, settled, 0);
+      })
       .catch(function (err) { toast('Could not apply: ' + err.message, 5000); });
   }
 
-  function waitForDelay(ms, position, wasPlaying, attempts) {
-    var player = state.player;
-    if (!player) { return; }
+  function waitForVariant(player, matches, position, wasPlaying, settled, attempts) {
+    /* The viewer can move to another episode while a variant is building;
+     * reloading then would drop them back into the one they left. */
+    if (state.player !== player) { return; }
     if (attempts > 240) {
-      toast('The audio delay is taking longer than expected; it will apply when ready.', 6000);
+      toast('This is taking longer than expected; it will apply once ready.', 6000);
       return;
     }
+
+    function retry() {
+      waitForVariant(player, matches, position, wasPlaying, settled, attempts + 1);
+    }
+
     api('/api/title/' + player.vid).then(function (item) {
-      if (item.audio_delay_ms === ms) {
-        player.item = item;
-        var video = $('video');
-        $('spinner').classList.remove('hidden');
-        video.src = '/video/' + player.vid + '?t=' + Date.now();
-        video.load();
-        video.onloadedmetadata = function () {
-          $('spinner').classList.add('hidden');
-          video.currentTime = Math.min(position, (video.duration || position) - 1);
-          updateSeek();
-          if (wasPlaying) { video.play(); }
-          toast(ms === 0 ? 'Audio back in sync' : 'Audio delay ' + (ms / 1000) + 's applied');
-        };
-        return;
-      }
-      setTimeout(function () {
-        waitForDelay(ms, position, wasPlaying, attempts + 1);
-      }, 2000);
-    }).catch(function () {
-      setTimeout(function () {
-        waitForDelay(ms, position, wasPlaying, attempts + 1);
-      }, 3000);
-    });
+      if (state.player !== player) { return; }
+      if (!matches(item)) { setTimeout(retry, 2000); return; }
+      player.item = item;
+      var video = $('video');
+      $('spinner').classList.remove('hidden');
+      video.src = '/video/' + player.vid + '?t=' + Date.now();
+      video.load();
+      video.onloadedmetadata = function () {
+        $('spinner').classList.add('hidden');
+        video.currentTime = Math.min(position, (video.duration || position) - 1);
+        updateSeek();
+        if (wasPlaying) { video.play(); }
+        toast(settled);
+      };
+    }).catch(function () { setTimeout(retry, 2000); });
   }
 
   function toggleFullscreen() {

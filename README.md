@@ -49,8 +49,13 @@ job runs at a time at the lowest CPU and IO priority, and video is sent with
   **language** and the **source site**, and results stack up so you can try
   several and choose between the files. Only the download itself, being
   network-bound, finishes in the background with the menu refreshing itself.
+- **Audio tracks** — every audio track in the source is kept, and the Audio
+  menu lists them by language, channel layout and name ("Hindi 5.1 — Dubbed").
+  Picking one builds a copy that plays it, which is usually a stream copy and
+  so takes seconds rather than minutes.
 - **Audio delay** — ±2 s per title, built by copying the video stream and
-  shifting only the audio. Your place in the episode is kept.
+  shifting only the audio. Your place in the episode is kept. Delay and track
+  choice share one file, so they can be used together.
 - **Status per title** — processing, ready, may not play, failed.
 - **Processing** — polls qBittorrent every 30 s, remuxes to MP4 with
   `+faststart`, verifies with ffprobe, and only then removes the torrent and
@@ -407,8 +412,20 @@ Honest list — all of these need the real hardware:
   realistically gives 10–25 Mbit/s. An 8–12 Mbit/s WEB-DL plays fine; a
   25 Mbit/s BluRay remux will stutter. Since the video is never transcoded,
   that is a source-selection rule, not something the code can fix.
-- **One audio track.** The first audio stream is kept; there is no track
-  switcher in the UI.
+- **Switching audio track rewrites the file.** A browser is supposed to switch
+  audio tracks with `HTMLMediaElement.audioTracks`, which Chromium does not
+  implement — and Chromium is what both the Fire TV's Silk and desktop Chrome
+  are. So instead of switching inside the player, the server builds a copy
+  whose only audio track is the one you picked. After a remux every track is
+  already stereo AAC, so that copy is a container rewrite with no re-encoding
+  and finishes quickly, but it is not instant and it costs disk space while it
+  exists. Only one variant per title is kept.
+- **MP4 cannot carry a track's name.** ffmpeg's mov muxer drops a per-track
+  title even when it is passed explicitly, so names like "Commentary" are read
+  from the source and stored in the index at remux time. Language tags do
+  survive. A multi-track MP4 that was put in the library by hand, or processed
+  before this existed, lists its tracks by language and layout only — the names
+  are not in the file to recover. A rescan cannot bring them back.
 - **Old AVI rips will not play.** MPEG-4 Part 2 (XviD/DivX, reported by ffprobe
   as `mpeg4`), WMV, RealVideo and friends mux into MP4 legally and then decode
   in no modern browser. They are flagged "may not play" rather than silently

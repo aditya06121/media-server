@@ -49,6 +49,52 @@ FINISHED_RATIO = 0.9
 
 _VID_RE = re.compile(r"^[0-9a-f]{6,16}$")
 _TRACK_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+# Enough to name the languages that actually turn up in release audio. An
+# unknown code is shown as-is rather than guessed at.
+_LANG_NAMES = {
+    "en": "English", "eng": "English", "hi": "Hindi", "hin": "Hindi",
+    "es": "Spanish", "spa": "Spanish", "fr": "French", "fre": "French",
+    "fra": "French", "de": "German", "ger": "German", "deu": "German",
+    "ja": "Japanese", "jpn": "Japanese", "pt": "Portuguese", "por": "Portuguese",
+    "it": "Italian", "ita": "Italian", "ru": "Russian", "rus": "Russian",
+    "ko": "Korean", "kor": "Korean", "zh": "Chinese", "chi": "Chinese",
+    "zho": "Chinese", "ta": "Tamil", "tam": "Tamil", "te": "Telugu",
+    "tel": "Telugu", "ar": "Arabic", "ara": "Arabic", "nl": "Dutch",
+    "dut": "Dutch", "nld": "Dutch", "tr": "Turkish", "tur": "Turkish",
+    "pl": "Polish", "pol": "Polish", "sv": "Swedish", "swe": "Swedish",
+}
+
+_CHANNEL_NAMES = {1: "mono", 2: "stereo", 6: "5.1", 8: "7.1"}
+
+
+def _audio_tracks_json(record):
+    """Describe every audio track the file carries, for the switcher.
+
+    Positions are the order the tracks were mapped into the file, which is
+    what the variant builder selects by - not the stream index in whatever
+    the original container was.
+    """
+    out = []
+    for position, stream in enumerate(record.get("audio_streams") or []):
+        code = str(stream.get("lang") or "").strip().lower()
+        channels = int(stream.get("channels") or 0)
+        name = _LANG_NAMES.get(code)
+        if name is None:
+            name = code.upper() if code and code != "und" else ""
+        shape = _CHANNEL_NAMES.get(channels) or (f"{channels}ch" if channels else "")
+        label = " ".join(part for part in (name, shape) if part)
+        title = str(stream.get("title") or "").strip()
+        if title and title.lower() != name.lower():
+            label = f"{label} - {title}" if label else title
+        out.append({
+            "track": position,
+            "label": (label or f"Track {position + 1}")[:64],
+            "language": code,
+            "channels": channels,
+            "codec": str(stream.get("codec") or ""),
+        })
+    return out
 _POSTER_RE = re.compile(r"^[0-9a-f]{8,40}\.jpg$")
 _RANGE_SPEC_RE = re.compile(r"^(\d*)-(\d*)$")
 
@@ -205,6 +251,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._post_finished(payload)
         if path == "/api/audio-delay":
             return self._post_audio_delay(payload)
+        if path == "/api/audio-track":
+            return self._post_audio_track(payload)
         if path == "/api/override":
             return self._post_override(payload)
         if path == "/api/rescan":
@@ -375,6 +423,8 @@ class Handler(BaseHTTPRequestHandler):
             "height": record.get("height", 0),
             "size": record.get("size", 0),
             "audio_delay_ms": record.get("audio_delay_ms", 0),
+            "audio_track": record.get("audio_track", 0),
+            "audio_tracks": _audio_tracks_json(record),
             "filename": record.get("filename", ""),
             "confidence": record.get("confidence", 0),
             "reasons": record.get("parse_reasons", []),
@@ -468,6 +518,23 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(HTTPStatus.BAD_REQUEST, "delay must be within +/- 10000 ms")
         self.ctx.pipeline.request_shift(vid, delay)
         self._json({"ok": True, "queued": True, "ms": delay},
+                   status=HTTPStatus.ACCEPTED)
+
+    def _post_audio_track(self, payload):
+        vid = str(payload.get("vid", ""))
+        record = self.ctx.lib.get(vid) if _VID_RE.match(vid) else None
+        if not record:
+            return self._error(HTTPStatus.BAD_REQUEST, "bad id")
+        try:
+            track = int(payload.get("track", 0))
+        except (TypeError, ValueError):
+            return self._error(HTTPStatus.BAD_REQUEST, "bad track")
+        available = len(record.get("audio_streams") or []) or 1
+        if not 0 <= track < available:
+            return self._error(HTTPStatus.BAD_REQUEST,
+                               f"track must be between 1 and {available}")
+        self.ctx.pipeline.request_audio_track(vid, track)
+        self._json({"ok": True, "queued": True, "track": track},
                    status=HTTPStatus.ACCEPTED)
 
     def _post_override(self, payload):

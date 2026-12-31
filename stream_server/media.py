@@ -181,15 +181,23 @@ def audio_needs_conversion(stream):
 
 
 def build_remux_command(src, dst, info, cfg):
-    """MP4 remux: copy video always, normalise audio to stereo AAC."""
-    audio = info.audio[0] if info.audio else None
+    """MP4 remux: copy video always, keep every audio track.
+
+    All audio tracks are carried over, not just the first.  The originals are
+    deleted once the output verifies, so a track dropped here is gone for
+    good, and the second track is often the one someone actually wants: the
+    original language under a dubbed first track, or a commentary.  Each
+    track is judged on its own - copied when it is already stereo-or-mono AAC,
+    converted to stereo AAC when it is not - so one awkward track does not
+    force a re-encode of the others.
+    """
     cmd = [
         cfg.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
         "-i", str(src),
         "-map", "0:v:0",
     ]
-    if audio is not None:
-        cmd += ["-map", f"0:a:{audio.type_index}"]
+    for stream in info.audio:
+        cmd += ["-map", f"0:a:{stream.type_index}"]
     cmd += ["-sn", "-dn", "-map_chapters", "-1", "-c:v", "copy"]
 
     codec = info.video_codec
@@ -198,11 +206,15 @@ def build_remux_command(src, dst, info, cfg):
     elif codec == "av1":
         cmd += ["-tag:v", "av01"]
 
-    if audio is not None:
-        if audio_needs_conversion(audio):
-            cmd += ["-c:a", "aac", "-ac", "2", "-b:a", "128k"]
+    # Output audio streams are numbered from 0 in the order they were mapped,
+    # which is not the same as their index in the source.
+    for position, stream in enumerate(info.audio):
+        if audio_needs_conversion(stream):
+            cmd += [f"-c:a:{position}", "aac",
+                    f"-ac:a:{position}", "2",
+                    f"-b:a:{position}", "128k"]
         else:
-            cmd += ["-c:a", "copy"]
+            cmd += [f"-c:a:{position}", "copy"]
     cmd += [
         "-movflags", "+faststart",
         "-threads", str(cfg.threads),
@@ -214,33 +226,54 @@ def build_remux_command(src, dst, info, cfg):
     return cmd
 
 
-def build_audio_shift_command(src, dst, delay_ms, info, cfg):
-    """Shift audio by delay_ms, copying the video stream untouched.
+def build_audio_variant_command(src, dst, info, cfg, track=0, delay_ms=0):
+    """A copy that plays one chosen audio track, optionally shifted in time.
 
-    Positive delay pushes audio later (adelay); negative pulls it earlier
-    (atrim).  Audio is re-encoded because container-level -itsoffset leaves
-    gaps that players handle inconsistently; the video stream is still copied.
+    The audio track switcher and the audio delay are the same operation here,
+    and deliberately share one variant file: they would otherwise both want
+    the record's single variant slot and undo each other.
+
+    A browser is supposed to switch audio with HTMLMediaElement.audioTracks,
+    which Chromium does not implement - so on a Fire TV, and in Chrome on a
+    laptop, muxing every track into the file buys nothing on its own.  What
+    does work everywhere is a file whose only audio track is the one that was
+    asked for, which is what this builds.  The video stream is copied, so the
+    cost is a container rewrite plus at most an audio encode; after a remux
+    every track is already stereo AAC, so with no delay this is a pure copy.
+
+    Positive delay pushes audio later (adelay), negative pulls it earlier
+    (atrim).  Either forces an audio re-encode, because a filter has to decode
+    first; container-level -itsoffset would avoid that but leaves gaps that
+    players handle inconsistently.
     """
-    audio = info.audio[0] if info.audio else None
-    if audio is None:
+    if not info.audio:
         raise MediaError("cannot shift audio: file has no audio stream")
+    try:
+        stream = info.audio[int(track)]
+    except (IndexError, ValueError):
+        raise MediaError(
+            f"audio track {track} does not exist: the file has "
+            f"{len(info.audio)}") from None
 
     delay_ms = int(delay_ms)
-    if delay_ms >= 0:
-        audio_filter = f"adelay={delay_ms}:all=1"
-    else:
-        seconds = abs(delay_ms) / 1000.0
-        audio_filter = f"atrim=start={seconds:.3f},asetpts=PTS-STARTPTS"
-
     cmd = [
         cfg.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
         "-i", str(src),
-        "-map", "0:v:0", "-map", f"0:a:{audio.type_index}",
+        "-map", "0:v:0", "-map", f"0:a:{stream.type_index}",
         "-sn", "-dn", "-map_chapters", "-1",
         "-c:v", "copy",
-        "-af", audio_filter,
-        "-c:a", "aac", "-ac", "2", "-b:a", "128k",
     ]
+    if delay_ms > 0:
+        cmd += ["-af", f"adelay={delay_ms}:all=1"]
+    elif delay_ms < 0:
+        seconds = abs(delay_ms) / 1000.0
+        cmd += ["-af", f"atrim=start={seconds:.3f},asetpts=PTS-STARTPTS"]
+
+    if delay_ms or audio_needs_conversion(stream):
+        cmd += ["-c:a", "aac", "-ac", "2", "-b:a", "128k"]
+    else:
+        cmd += ["-c:a", "copy"]
+
     video_codec = info.video_codec
     if video_codec == "hevc":
         cmd += ["-tag:v", "hvc1"]
@@ -251,12 +284,17 @@ def build_audio_shift_command(src, dst, delay_ms, info, cfg):
     return cmd
 
 
-def verify_output(src_info, dst_path, cfg, tolerance=0.02, min_abs=2.0):
+def verify_output(src_info, dst_path, cfg, tolerance=0.02, min_abs=2.0,
+                  expect_audio=None):
     """Check a produced file against its source.
 
     Returns (ok, reason).  Requires: file exists and is non-empty, a video
     stream, an audio stream if the source had one, and a duration within
     tolerance of the source.
+
+    expect_audio is the number of audio tracks the output must have, for the
+    remux that is supposed to carry all of them over.  A variant deliberately
+    has one track and leaves it unset.
     """
     try:
         if not os.path.isfile(dst_path) or os.path.getsize(dst_path) == 0:
@@ -273,6 +311,9 @@ def verify_output(src_info, dst_path, cfg, tolerance=0.02, min_abs=2.0):
         return False, "output has no video stream"
     if src_info.has_audio() and not out.has_audio():
         return False, "output lost its audio stream"
+    if expect_audio is not None and len(out.audio) < expect_audio:
+        return False, (f"output has {len(out.audio)} audio track(s), "
+                       f"expected {expect_audio}")
     if src_info.duration > 0:
         allowed = max(min_abs, src_info.duration * tolerance)
         drift = abs(out.duration - src_info.duration)

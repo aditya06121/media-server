@@ -228,6 +228,13 @@ class Library:
             "vcodec": info.video_codec,
             "acodec": audio.codec if audio else "",
             "achannels": audio.channels if audio else 0,
+            # Every audio track, in mapped order, so the switcher can list
+            # them without a second ffprobe.
+            "audio": [
+                {"i": a.type_index, "codec": a.codec, "channels": a.channels,
+                 "lang": a.language, "title": a.title}
+                for a in info.audio
+            ],
             "width": info.video.width if info.video else 0,
             "height": info.video.height if info.video else 0,
             "subs": [
@@ -360,6 +367,7 @@ class Library:
             record["width"] = probe.get("width", 0)
             record["height"] = probe.get("height", 0)
             record["sub_streams"] = probe.get("subs", [])
+            record["audio_streams"] = probe.get("audio", [])
             # Container tags only fill gaps left by the filename.
             hints = tags_from_dict(probe.get("tags", {}))
             for key, value in hints.items():

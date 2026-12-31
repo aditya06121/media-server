@@ -83,7 +83,13 @@ class Pipeline(threading.Thread):
         self.requests.put({"kind": "rescan"})
 
     def request_shift(self, vid, delay_ms):
-        self.requests.put({"kind": "shift", "vid": vid, "delay_ms": int(delay_ms)})
+        self.requests.put({"kind": "audio", "vid": vid,
+                           "delay_ms": int(delay_ms), "track": None})
+
+    def request_audio_track(self, vid, track):
+        """Switch which audio track plays.  None keeps the current delay."""
+        self.requests.put({"kind": "audio", "vid": vid,
+                           "delay_ms": None, "track": int(track)})
 
     def request_subs(self, vid):
         self.requests.put({"kind": "subs", "vid": vid})
@@ -144,8 +150,9 @@ class Pipeline(threading.Thread):
         except queue.Empty:
             request = None
         if request:
-            if request["kind"] == "shift":
-                self._safe(self._do_shift, request["vid"], request["delay_ms"])
+            if request["kind"] == "audio":
+                self._safe(self._do_audio_variant, request["vid"],
+                           request.get("track"), request.get("delay_ms"))
             elif request["kind"] == "subs":
                 self._safe(self._do_subs, request["vid"])
             elif request["kind"] == "rescan":
@@ -472,9 +479,31 @@ class Pipeline(threading.Thread):
                 "width": probe.get("width", 0),
                 "height": probe.get("height", 0),
                 "sub_streams": probe.get("subs", []),
+                "audio_streams": self._merge_audio_titles(probe, source_record),
             })
         self.lib.put(vid, fields)
         return vid
+
+    @staticmethod
+    def _merge_audio_titles(probe, source_record):
+        """Audio tracks for the output, with their names taken from the source.
+
+        MP4 cannot carry a per-track title: ffmpeg's mov muxer drops it even
+        when it is given explicitly, so re-probing the output can never get
+        "Commentary" or "Director's cut" back.  The language tag does survive.
+        Codec and channel counts have to come from the output, because tracks
+        may have been converted on the way in, so the two are merged by
+        position - which is the order they were mapped in.
+        """
+        # Copied, not mutated: this dict is the shared probe cache entry.
+        out_audio = [dict(stream) for stream in probe.get("audio") or []]
+        src_audio = source_record.get("audio_streams") or []
+        for position, stream in enumerate(out_audio):
+            if not stream.get("title") and position < len(src_audio):
+                stream["title"] = src_audio[position].get("title", "")
+            if not stream.get("lang") and position < len(src_audio):
+                stream["lang"] = src_audio[position].get("lang", "")
+        return out_audio
 
     # -- group review and the only destructive step ----------------------------
     def _review_groups(self):
@@ -610,64 +639,94 @@ class Pipeline(threading.Thread):
         self.state.flush(force=True)
 
     # -- audio delay ------------------------------------------------------------
-    def _do_shift(self, vid, delay_ms):
+    def _do_audio_variant(self, vid, track=None, delay_ms=None):
+        """Build the variant that plays a chosen audio track, with a delay.
+
+        Track choice and delay are one job on purpose.  Both need a file whose
+        single audio track is the right one, both would claim the record's one
+        variant slot, and doing them separately means the second request
+        silently discards the first.  Either argument left as None keeps
+        whatever the record already has.
+        """
         record = self.lib.get(vid)
         if not record:
             return
         source = self.lib.safe_path(record.get("path"))
         if source is None or not source.is_file():
-            log.warning("cannot shift audio: %s has no readable source", vid)
+            log.warning("cannot set audio for %s: no readable source", vid)
             return
 
+        if track is None:
+            track = int(record.get("audio_track") or 0)
+        if delay_ms is None:
+            delay_ms = int(record.get("audio_delay_ms") or 0)
+        track = max(0, int(track))
+        delay_ms = int(delay_ms)
+
         previous = record.get("variant_path")
-        if delay_ms == 0:
-            self.lib.put(vid, audio_delay_ms=0, play_path=None, variant_path=None)
+        # The file itself already plays track 0 at its native timing, so this
+        # needs no variant at all.
+        if track == 0 and delay_ms == 0:
+            self.lib.put(vid, audio_delay_ms=0, audio_track=0,
+                         play_path=None, variant_path=None)
             if previous:
                 self._remove_variant(previous)
-            log.info("audio delay cleared for %s", record.get("filename"))
+            log.info("audio reset to the original track for %s",
+                     record.get("filename"))
             return
 
         try:
             info = media.probe(source, self.cfg.ffprobe)
         except MediaError as exc:
-            log.error("cannot probe %s for audio shift: %s", source.name, exc)
+            log.error("cannot probe %s for audio: %s", source.name, exc)
+            self.last_error = f"audio change failed: {exc}"
             return
         if not info.has_audio():
-            log.warning("%s has no audio track to shift", source.name)
+            log.warning("%s has no audio track", source.name)
+            return
+        if track >= len(info.audio):
+            reason = (f"audio track {track + 1} does not exist: "
+                      f"{source.name} has {len(info.audio)}")
+            log.error(reason)
+            self.last_error = reason
             return
 
         ok, available, required = media.have_space_for(info.size, self.cfg.variant_dir, self.cfg)
         if not ok:
-            reason = (f"audio delay needs {media.human_bytes(required)}, "
+            reason = (f"audio variant needs {media.human_bytes(required)}, "
                       f"only {media.human_bytes(available)} free")
             log.error(reason)
             self.last_error = reason
             return
 
         self.cfg.variant_dir.mkdir(parents=True, exist_ok=True)
-        dest = self.cfg.variant_dir / f"{vid}.{delay_ms:+d}ms.mp4"
+        dest = self.cfg.variant_dir / f"{vid}.a{track}.{delay_ms:+d}ms.mp4"
         tmp = dest.with_name(f".{dest.name}.part")
-        self.current = {"file": source.name, "stage": f"audio delay {delay_ms:+d} ms",
-                        "started": time.time()}
+        stage = f"audio track {track + 1}"
+        if delay_ms:
+            stage += f", delay {delay_ms:+d} ms"
+        self.current = {"file": source.name, "stage": stage, "started": time.time()}
         try:
-            command = media.build_audio_shift_command(source, tmp, delay_ms, info, self.cfg)
+            command = media.build_audio_variant_command(
+                source, tmp, info, self.cfg, track=track, delay_ms=delay_ms)
             media.run(command, timeout=6 * 3600, nice_level=self.cfg.nice)
-            ok, reason = media.verify_output(info, tmp, self.cfg, tolerance=0.05,
-                                             min_abs=max(3.0, abs(delay_ms) / 1000.0 + 2))
+            ok, reason = media.verify_output(
+                info, tmp, self.cfg, tolerance=0.05,
+                min_abs=max(3.0, abs(delay_ms) / 1000.0 + 2))
             if not ok:
                 raise MediaError(reason)
         except MediaError as exc:
             tmp.unlink(missing_ok=True)
-            log.error("audio shift failed for %s: %s", source.name, exc)
-            self.last_error = f"audio delay failed: {exc}"
+            log.error("audio variant failed for %s: %s", source.name, exc)
+            self.last_error = f"audio change failed: {exc}"
             return
         finally:
             self.current = None
 
         os.replace(tmp, dest)
-        self.lib.put(vid, audio_delay_ms=delay_ms, play_path=str(dest),
-                     variant_path=str(dest))
-        log.info("audio delay %+d ms ready for %s", delay_ms, source.name)
+        self.lib.put(vid, audio_delay_ms=delay_ms, audio_track=track,
+                     play_path=str(dest), variant_path=str(dest))
+        log.info("audio variant ready for %s (%s)", source.name, stage)
         if previous and previous != str(dest):
             self._remove_variant(previous)
         self._prune_variants()
@@ -740,8 +799,8 @@ class Pipeline(threading.Thread):
             if path in in_use:
                 for vid, item in self.lib.all_items().items():
                     if item.get("variant_path") == path:
-                        self.lib.put(vid, audio_delay_ms=0, play_path=None,
-                                     variant_path=None)
+                        self.lib.put(vid, audio_delay_ms=0, audio_track=0,
+                                     play_path=None, variant_path=None)
             try:
                 entry.unlink()
                 log.info("pruned audio variant %s", entry.name)

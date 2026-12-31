@@ -44,12 +44,21 @@ def write_config(root, **overrides):
 
 
 def generate_video(path, seconds=2, vcodec="libx264", acodec="aac",
-                   channels=2, size="160x120", with_subtitles=False):
-    """A real, tiny, playable file - small enough to make tests fast."""
+                   channels=2, size="160x120", with_subtitles=False,
+                   audio_tracks=None):
+    """A real, tiny, playable file - small enough to make tests fast.
+
+    audio_tracks, when given, is a list of dicts describing several audio
+    tracks - {"codec", "channels", "lang", "title"} - each fed by a sine at a
+    different frequency so they are distinguishable.  It overrides acodec and
+    channels.
+    """
     if not HAVE_FFMPEG:
         raise RuntimeError("ffmpeg is required to generate test media")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if audio_tracks:
+        return _generate_multi_audio(path, seconds, vcodec, size, audio_tracks)
     cmd = [
         FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
         "-f", "lavfi", "-i", f"testsrc=size={size}:rate=10:duration={seconds}",
@@ -61,6 +70,33 @@ def generate_video(path, seconds=2, vcodec="libx264", acodec="aac",
     elif vcodec == "libx265":
         cmd += ["-preset", "ultrafast", "-x265-params", "log-level=none"]
     cmd += ["-c:a", acodec, "-ac", str(channels), "-shortest", str(path)]
+    subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return path
+
+
+def _generate_multi_audio(path, seconds, vcodec, size, tracks):
+    """A file with several audio tracks, for the audio track switcher."""
+    cmd = [FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+           "-f", "lavfi", "-i", f"testsrc=size={size}:rate=10:duration={seconds}"]
+    for index in range(len(tracks)):
+        frequency = 220 + index * 110
+        cmd += ["-f", "lavfi",
+                "-i", f"sine=frequency={frequency}:duration={seconds}"]
+    cmd += ["-map", "0:v:0"]
+    for index in range(len(tracks)):
+        cmd += ["-map", f"{index + 1}:a:0"]
+    cmd += ["-c:v", vcodec, "-pix_fmt", "yuv420p"]
+    if vcodec == "libx264":
+        cmd += ["-preset", "ultrafast"]
+    for index, track in enumerate(tracks):
+        cmd += [f"-c:a:{index}", track.get("codec", "aac"),
+                f"-ac:a:{index}", str(track.get("channels", 2))]
+        if track.get("lang"):
+            cmd += [f"-metadata:s:a:{index}", "language=" + track["lang"]]
+        if track.get("title"):
+            cmd += [f"-metadata:s:a:{index}", "title=" + track["title"]]
+    cmd += ["-shortest", str(path)]
     subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL,
                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     return path
