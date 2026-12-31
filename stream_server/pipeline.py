@@ -60,7 +60,8 @@ class Pipeline(threading.Thread):
         self.client = client
         self.resolver = resolver
         self.state = JsonStore(cfg.state_dir / "jobs.json",
-                               default={"groups": {}}, min_interval=5.0)
+                               default={"groups": {}, "done": {}},
+                               min_interval=5.0)
         self.requests = queue.Queue()
         self._stop = threading.Event()
         self._lock = threading.Lock()
@@ -285,6 +286,60 @@ class Pipeline(threading.Thread):
             return False
         return bool((self.lib.get(vid) or {}).get("produced"))
 
+    @staticmethod
+    def _signature(path):
+        """Size and mtime, so a replaced file is not mistaken for the old one."""
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        return [stat.st_size, int(stat.st_mtime)]
+
+    def _record_done(self, source_path, output_path):
+        """Remember that this exact file has already been converted.
+
+        Group membership cannot carry this.  A torrent group is removed from
+        qBittorrent once its files are converted, after which the very same
+        files are no longer owned by any torrent - so discovery sees them as
+        orphans and registers them under a brand new group id, with no trace
+        of the work already done, and converts every one of them a second
+        time.  Keying on the path survives that.
+        """
+        signature = self._signature(source_path)
+        if signature is None:
+            return
+        try:
+            key = os.path.realpath(str(source_path))
+        except OSError:
+            key = str(source_path)
+        with self.state.mutate() as data:
+            data.setdefault("done", {})[key] = {
+                "output": str(output_path),
+                "sig": signature,
+                "at": time.time(),
+            }
+
+    def _already_done(self, path):
+        """The output this file was already converted into, or None.
+
+        Only counts when the output is still on disk and the source has not
+        changed since - a re-downloaded file deserves to be converted again.
+        """
+        try:
+            key = os.path.realpath(str(path))
+        except OSError:
+            key = str(path)
+        with self.state.mutate() as data:
+            entry = (data.get("done") or {}).get(key)
+        if not entry:
+            return None
+        output = entry.get("output")
+        if not output or not os.path.exists(output):
+            return None
+        if entry.get("sig") != self._signature(path):
+            return None
+        return output
+
     def _register_group(self, group_id, kind, name, torrent_hash, files):
         with self.state.mutate() as data:
             group = data["groups"].setdefault(group_id, {
@@ -298,11 +353,34 @@ class Pipeline(threading.Thread):
             })
             if group.get("state") in (GROUP_CLEANED, GROUP_RETAINED):
                 return
-            for path in files:
-                key = str(path)
-                if key not in group["files"]:
-                    group["files"][key] = {"status": FILE_PENDING}
-                    log.info("queued %s (%s)", Path(key).name, name)
+            fresh = [str(path) for path in files
+                     if str(path) not in group["files"]]
+        if not fresh:
+            return
+        # Outside the lock: _already_done takes it too.
+        settled = {key: self._already_done(key) for key in fresh}
+        with self.state.mutate() as data:
+            group = data["groups"].get(group_id)
+            if group is None or group.get("state") in (GROUP_CLEANED,
+                                                       GROUP_RETAINED):
+                return
+            for key in fresh:
+                if key in group["files"]:
+                    continue
+                output = settled.get(key)
+                if output:
+                    group["files"][key] = {
+                        "status": FILE_DONE,
+                        "output": output,
+                        "out_vid": self.lib.vid_for(output),
+                        "reason": "already converted",
+                        "updated": time.time(),
+                    }
+                    log.info("%s was already converted; not doing it again",
+                             Path(key).name)
+                    continue
+                group["files"][key] = {"status": FILE_PENDING}
+                log.info("queued %s (%s)", Path(key).name, name)
 
     def _next_pending(self):
         """The next (group_id, path) to work on, or None."""
@@ -410,6 +488,7 @@ class Pipeline(threading.Thread):
                            status=FILE_FLAGGED if flagged else FILE_DONE,
                            output=source_path, out_vid=out_vid,
                            reason="already in place")
+            self._record_done(source_path, source_path)
             log.info("%s is already where it belongs; left alone", source.name)
             return
 
@@ -464,6 +543,7 @@ class Pipeline(threading.Thread):
                        output=str(dest), out_vid=out_vid, reason="")
         self.lib.put(vid, status=STATUS_MAY_NOT_PLAY if flagged else STATUS_READY,
                      replaced_by=out_vid)
+        self._record_done(source_path, dest)
 
     def _index_source(self, source):
         """Make sure a source file has an index entry, and return its vid."""

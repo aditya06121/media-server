@@ -738,3 +738,92 @@ class TestOriginalDeletedByHand(PipelineCase):
         path.mkdir()
         with self.assertLogs("pipeline", level="ERROR"):
             self.pipeline._review_groups()
+
+
+class TestWorkIsNotRepeated(PipelineCase):
+    """A converted file must not be converted again under a new group id.
+
+    This is the bug that hit the real library.  A torrent group finishes,
+    the pipeline removes the torrent from qBittorrent - and from that moment
+    the very same source files belong to no torrent at all.  Discovery sees
+    them as orphans and registers each one under a fresh ``orphan:`` group
+    with no memory of the work already done, so every episode gets remuxed a
+    second time.  "Already converted" has to be recorded against the path,
+    because the group id is exactly what changes.
+    """
+
+    overrides = {"processing": {"dry_run": "true", "delete_orphans": "true"}}
+
+    def _run_everything(self):
+        self.pipeline._discover()
+        done = []
+        for _ in range(20):
+            job = self.pipeline._next_pending()
+            if not job:
+                break
+            self.pipeline._process_file(*job)
+            done.append(job[1])
+        return done
+
+    def test_a_file_from_a_vanished_torrent_is_not_redone(self):
+        content, made = self.make_torrent("Show.S01.WEB-DL", [
+            ("Show.S01E01.WEB-DL.mkv", {"seconds": 1}),
+        ])
+        first = self._run_everything()
+        self.assertEqual(len(first), 1)
+
+        # The torrent is gone; the file stays. It is now an orphan.
+        self.client.torrent_list.clear()
+        self.pipeline._discover()
+
+        self.assertIsNone(self.pipeline._next_pending(),
+                          "the file was queued for conversion a second time")
+
+    def test_the_new_group_records_it_as_already_converted(self):
+        self.make_torrent("Show.S01.WEB-DL", [
+            ("Show.S01E02.WEB-DL.mkv", {"seconds": 1}),
+        ])
+        self._run_everything()
+        self.client.torrent_list.clear()
+        self.pipeline._discover()
+
+        entries = []
+        with self.pipeline.state.mutate() as data:
+            for gid, group in data["groups"].items():
+                if gid.startswith("orphan:"):
+                    entries.extend(group["files"].values())
+        self.assertTrue(entries, "no orphan group was registered")
+        for entry in entries:
+            self.assertEqual(entry["status"], "done")
+            self.assertEqual(entry.get("reason"), "already converted")
+
+    def test_a_replaced_source_is_converted_again(self):
+        """Same path, different file: that is new work, not a repeat."""
+        content, made = self.make_torrent("Show.S01.WEB-DL", [
+            ("Show.S01E03.WEB-DL.mkv", {"seconds": 1}),
+        ])
+        self._run_everything()
+        self.client.torrent_list.clear()
+
+        # Re-download: same name, different content.
+        generate_video(made[0], seconds=2)
+        self.pipeline._discover()
+        self.assertIsNotNone(self.pipeline._next_pending(),
+                             "a re-downloaded file must be converted again")
+
+    def test_a_deleted_output_means_the_work_is_not_done(self):
+        self.make_torrent("Show.S01.WEB-DL", [
+            ("Show.S01E04.WEB-DL.mkv", {"seconds": 1}),
+        ])
+        self._run_everything()
+        with self.pipeline.state.mutate() as data:
+            outputs = [e["output"] for g in data["groups"].values()
+                       for e in g["files"].values() if e.get("output")]
+        self.assertTrue(outputs)
+        for out in outputs:
+            Path(out).unlink()
+
+        self.client.torrent_list.clear()
+        self.pipeline._discover()
+        self.assertIsNotNone(self.pipeline._next_pending(),
+                             "the output is gone, so it has to be remade")
