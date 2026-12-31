@@ -71,6 +71,9 @@ class Pipeline(threading.Thread):
         # Probed once: the status endpoint is polled every few seconds by every
         # open page, and this touches the filesystem.
         self.subliminal_path = subs.subliminal_available(cfg)
+        # A restart during a remux leaves the record saying "processing" with
+        # no worker behind it, and nothing downstream will ever clear it.
+        self.lib.clear_stale_processing()
 
     # -- public API --------------------------------------------------------
     def stop(self):

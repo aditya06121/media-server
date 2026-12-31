@@ -298,6 +298,36 @@ class Library:
         self.index.flush(force=True)
         return len(seen)
 
+    def clear_stale_processing(self):
+        """Reset records left mid-flight when the process stopped.
+
+        Only the pipeline sets "processing", it runs one file at a time, and
+        nothing is in flight before it starts, so every record still marked
+        processing at startup was orphaned by a restart, a crash or an OOM
+        kill. Nothing else will ever clear it: _derive_metadata refuses to
+        recompute the status of a processing record and scan() refuses to drop
+        one even when the file is gone, so a single interrupted remux leaves
+        the whole title reading "processing" forever with no work behind it.
+        """
+        reset = []
+        with self.index.mutate() as data:
+            for vid, record in data["items"].items():
+                if record.get("status") not in (STATUS_PROCESSING, STATUS_QUEUED):
+                    continue
+                flagged = (record.get("vcodec") or "").lower() in self.cfg.flag_codecs
+                if record.get("root") == "library":
+                    record["status"] = STATUS_MAY_NOT_PLAY if flagged else STATUS_READY
+                else:
+                    record["status"] = STATUS_SOURCE
+                record["flagged_codec"] = flagged
+                record.pop("error", None)
+                reset.append(record.get("filename") or vid)
+        if reset:
+            self.index.flush(force=True)
+            log.info("reset %d record(s) left in processing by a restart: %s",
+                     len(reset), ", ".join(sorted(reset)[:5]))
+        return reset
+
     def _upsert(self, vid, root_label, rel_parts, absolute, resolve_online):
         existing = self.get(vid) or {}
         try:

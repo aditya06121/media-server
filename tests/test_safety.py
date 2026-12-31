@@ -11,7 +11,8 @@ import unittest
 from pathlib import Path
 
 from stream_server import media
-from stream_server.library import (STATUS_MAY_NOT_PLAY, STATUS_READY, Library)
+from stream_server.library import (STATUS_MAY_NOT_PLAY, STATUS_PROCESSING,
+                                   STATUS_READY, STATUS_SOURCE, Library)
 from stream_server.pipeline import (FILE_DONE, FILE_FAILED, FILE_FLAGGED,
                                     FILE_PENDING, GROUP_CLEANED, GROUP_RETAINED,
                                     Pipeline, safe_component)
@@ -464,3 +465,77 @@ class TestNameSanitising(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestStaleProcessing(unittest.TestCase):
+    """A restart mid-remux must not strand a title on "processing" forever.
+
+    Nothing downstream can recover from it: _derive_metadata will not
+    recompute a processing record, scan() will not drop one, and tree()
+    reports the whole title as processing if any episode is. Before the
+    reconciliation at startup, one interrupted remux meant a series that
+    claimed to be working on something for the rest of time.
+    """
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="ss-stale-"))
+        self.cfg = write_config(self.root)
+        self.lib = Library(self.cfg, resolver=None)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _record(self, vid, root, vcodec, status=STATUS_PROCESSING):
+        self.lib.put(vid, {
+            "root": root,
+            "path": str(self.cfg.library_root / f"{vid}.mp4"),
+            "rel": f"{vid}.mp4",
+            "filename": f"{vid}.mp4",
+            "kind": "series",
+            "title": "Show",
+            "series_title": "Show",
+            "season": 1,
+            "episode": 1,
+            "vcodec": vcodec,
+            "status": status,
+            "error": "half-written",
+        })
+
+    def test_playable_library_file_becomes_ready(self):
+        self._record("a" * 12, "library", "h264")
+        self.assertEqual(self.lib.clear_stale_processing(), ["aaaaaaaaaaaa.mp4"])
+        record = self.lib.get("a" * 12)
+        self.assertEqual(record["status"], STATUS_READY)
+        self.assertFalse(record["flagged_codec"])
+        # The stale error text must go too, or the UI keeps showing it.
+        self.assertNotIn("error", record)
+
+    def test_flagged_library_file_becomes_may_not_play(self):
+        self._record("b" * 12, "library", "mpeg4")
+        self.lib.clear_stale_processing()
+        record = self.lib.get("b" * 12)
+        self.assertEqual(record["status"], STATUS_MAY_NOT_PLAY)
+        self.assertTrue(record["flagged_codec"])
+
+    def test_unprocessed_source_goes_back_to_source(self):
+        self._record("c" * 12, "downloads", "h264")
+        self.lib.clear_stale_processing()
+        self.assertEqual(self.lib.get("c" * 12)["status"], STATUS_SOURCE)
+
+    def test_settled_records_are_untouched(self):
+        self._record("d" * 12, "library", "h264", status=STATUS_READY)
+        self.assertEqual(self.lib.clear_stale_processing(), [])
+        self.assertEqual(self.lib.get("d" * 12)["status"], STATUS_READY)
+
+    def test_title_stops_reporting_processing(self):
+        self._record("e" * 12, "library", "h264")
+        series = self.lib.tree()["series"]
+        self.assertEqual([s["status"] for s in series], [STATUS_PROCESSING])
+        self.lib.clear_stale_processing()
+        series = self.lib.tree()["series"]
+        self.assertEqual([s["status"] for s in series], [STATUS_READY])
+
+    def test_pipeline_reconciles_on_construction(self):
+        self._record("f" * 12, "library", "h264")
+        Pipeline(self.cfg, self.lib, FakeQbt())
+        self.assertEqual(self.lib.get("f" * 12)["status"], STATUS_READY)
