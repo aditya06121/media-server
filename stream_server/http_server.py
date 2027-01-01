@@ -253,6 +253,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._post_audio_delay(payload)
         if path == "/api/audio-track":
             return self._post_audio_track(payload)
+        if path == "/api/sub-offset":
+            return self._post_sub_offset(payload)
         if path == "/api/delete":
             return self._post_delete(payload)
         if path == "/api/override":
@@ -427,6 +429,7 @@ class Handler(BaseHTTPRequestHandler):
             "audio_delay_ms": record.get("audio_delay_ms", 0),
             "audio_track": record.get("audio_track", 0),
             "audio_tracks": _audio_tracks_json(record),
+            "sub_offset_ms": record.get("sub_offset_ms", 0),
             "filename": record.get("filename", ""),
             "confidence": record.get("confidence", 0),
             "reasons": record.get("parse_reasons", []),
@@ -553,6 +556,28 @@ class Handler(BaseHTTPRequestHandler):
         self.ctx.pipeline.request_audio_track(vid, track)
         self._json({"ok": True, "queued": True, "track": track},
                    status=HTTPStatus.ACCEPTED)
+
+    def _post_sub_offset(self, payload):
+        """Remember how far this title's subtitles are out.
+
+        Nothing is rebuilt: the player shifts the cues it already has, so
+        this only has to survive being closed and reopened.  Subtitle packs
+        are usually out by the same amount across a whole season, which is
+        the case worth not making someone fix twice.
+        """
+        vid = str(payload.get("vid", ""))
+        record = self.ctx.lib.get(vid) if _VID_RE.match(vid) else None
+        if not record:
+            return self._error(HTTPStatus.BAD_REQUEST, "bad id")
+        try:
+            offset = int(payload.get("offset_ms", 0))
+        except (TypeError, ValueError):
+            return self._error(HTTPStatus.BAD_REQUEST, "bad offset")
+        if not -120000 <= offset <= 120000:
+            return self._error(HTTPStatus.BAD_REQUEST,
+                               "offset must be within two minutes")
+        self.ctx.lib.put(vid, sub_offset_ms=offset)
+        self._json({"ok": True, "offset_ms": offset})
 
     def _post_delete(self, payload):
         """Delete the titles whose ids were given.

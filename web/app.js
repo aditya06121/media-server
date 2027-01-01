@@ -668,6 +668,8 @@
       subsData: null,
       subsPoll: null,
       next: null,
+      subOffsetMs: 0,
+      driftWarned: false,
       upNextTimer: null,
       upNextLeft: 0,
       upNextShown: false,
@@ -687,6 +689,7 @@
       if (state.player !== player) { return null; }
       player.item = item;
       player.next = item.next || null;
+      player.subOffsetMs = item.sub_offset_ms || 0;
       document.title = item.title || 'Playing';
       var heading = item.title || item.filename;
       if (item.kind === 'series' && item.episode !== null && item.episode !== undefined) {
@@ -1160,7 +1163,71 @@
       }));
     }
 
+    /* Sync sits with the subtitle list because that is where you are when
+     * you notice it is out, and it stays usable with the panel open so the
+     * effect can be seen while adjusting. */
+    if (data.tracks.length) {
+      nodes.push(el('button', {
+        cls: 'ctl', 'data-nav': '', tabindex: '0', type: 'button',
+        text: 'Sync: ' + offsetLabel(player.subOffsetMs || 0),
+        on: { click: function () { openSubSyncPanel(); } }
+      }));
+    }
+
     panelOpen('Subtitles', nodes, subsNote(data));
+  }
+
+  function offsetLabel(ms) {
+    if (!ms) { return 'on time'; }
+    var sign = ms > 0 ? '+' : '\u2212';
+    return sign + (Math.abs(ms) / 1000).toFixed(1) + 's';
+  }
+
+  /* Positive means the subtitles were appearing too early and have been held
+   * back; negative brings them forward.  Worded as what you see rather than
+   * what the number does, because "delay" reads both ways to most people. */
+  function openSubSyncPanel() {
+    var player = state.player;
+    if (!player) { return; }
+    var steps = [-5000, -1000, -500, 500, 1000, 5000];
+    var nodes = [];
+
+    steps.forEach(function (step) {
+      var secs = (Math.abs(step) / 1000).toFixed(step % 1000 ? 1 : 0);
+      nodes.push(el('button', {
+        cls: 'ctl', 'data-nav': '', tabindex: '0', type: 'button',
+        text: (step > 0 ? 'Later ' : 'Earlier ') + secs + 's',
+        on: {
+          click: function () {
+            var next = (player.subOffsetMs || 0) + step;
+            if (next > 120000) { next = 120000; }
+            if (next < -120000) { next = -120000; }
+            applySubOffset(player, next);
+            openSubSyncPanel();
+          }
+        }
+      }));
+    });
+
+    nodes.push(el('button', {
+      cls: 'ctl primary', 'data-nav': '', tabindex: '0', type: 'button',
+      text: 'Reset to on time',
+      on: {
+        click: function () {
+          applySubOffset(player, 0);
+          openSubSyncPanel();
+        }
+      }
+    }));
+
+    nodes.push(el('button', {
+      cls: 'ctl', 'data-nav': '', tabindex: '0', type: 'button', text: 'Back',
+      on: { click: function () { openSubsPanel(); } }
+    }));
+
+    panelOpen('Subtitle sync', nodes,
+              'Now: ' + offsetLabel(player.subOffsetMs || 0)
+              + '.  Later means the text waits longer before showing.');
   }
 
   function trackLabel(track, index) {
@@ -1301,6 +1368,73 @@
     return node;
   }
 
+  /* ---------------- subtitle timing ----------------
+   * Shifting cues in the player rather than rewriting the file: it is
+   * instant, costs no disk, and a subtitle that is out by a second should
+   * not need a minute of Pi CPU to put right.  Each element remembers the
+   * shift already applied to it, because cues load asynchronously and a
+   * track shown later must not be shifted twice - or not at all. */
+  function shiftCues(node, delta) {
+    if (!delta || !node || !node.track) { return false; }
+    var cues = node.track.cues;
+    if (!cues || !cues.length) { return false; }
+    for (var i = 0; i < cues.length; i++) {
+      var cue = cues[i];
+      var start = cue.startTime + delta;
+      var end = cue.endTime + delta;
+      if (start < 0) { start = 0; }
+      if (end < start) { end = start; }
+      try {
+        /* Order matters: a cue may never have start after end, not even for
+         * the instant between the two assignments. */
+        if (delta > 0) { cue.endTime = end; cue.startTime = start; }
+        else { cue.startTime = start; cue.endTime = end; }
+      } catch (e) { /* this engine will not have it; nothing to undo */ }
+    }
+    return true;
+  }
+
+  function syncTrackOffset(node) {
+    var player = state.player;
+    if (!player || !node) { return; }
+    var want = (player.subOffsetMs || 0) / 1000;
+    var have = node._offsetApplied || 0;
+    if (Math.abs(want - have) < 0.001) { return; }
+    if (shiftCues(node, want - have)) { node._offsetApplied = want; }
+  }
+
+  function applySubOffset(player, offsetMs) {
+    if (!player) { return; }
+    player.subOffsetMs = offsetMs;
+    var els = player.trackEls || {};
+    Object.keys(els).forEach(function (id) { syncTrackOffset(els[id]); });
+    api('/api/sub-offset', {
+      method: 'POST',
+      body: { vid: player.vid, offset_ms: offsetMs }
+    }).catch(function () { /* the shift already applied; saving is a bonus */ });
+  }
+
+  /* A subtitle written for a different frame rate does not sit at a constant
+   * offset - it slides, and no single shift can fix it.  The giveaway is the
+   * last cue landing a long way from the end of the video, in proportion. */
+  function checkSubDrift(player, node) {
+    if (!player || player.driftWarned || !node || !node.track) { return; }
+    var cues = node.track.cues;
+    var duration = $('video').duration;
+    if (!cues || !cues.length || !duration || isNaN(duration)) { return; }
+    var last = cues[cues.length - 1].endTime - (node._offsetApplied || 0);
+    if (last < duration * 0.5) { return; }   /* partial subtitles, not drift */
+    var ratio = duration / last;
+    if (ratio > 1.02 || ratio < 0.98) {
+      player.driftWarned = true;
+      var pct = Math.abs(Math.round((ratio - 1) * 1000) / 10);
+      toast('These subtitles run at a different speed to the video (about '
+        + pct + '% out), so they will drift further as the episode goes on. '
+        + 'Sync shifts the whole file and cannot fix that - try another '
+        + 'subtitle file from the Subtitles list.', 11000);
+    }
+  }
+
   function showTrack(track) {
     var player = state.player;
     var node = trackElementFor(track);
@@ -1315,6 +1449,18 @@
       if (node.track) {
         hideAllTracks();
         node.track.mode = 'showing';
+        /* Cues arrive after the mode is set, so the shift has to wait for
+         * them rather than being applied the instant the track exists. */
+        var tries = 0;
+        (function settle() {
+          if (!state.player || state.player !== player) { return; }
+          syncTrackOffset(node);
+          checkSubDrift(player, node);
+          var cues = node.track && node.track.cues;
+          if ((!cues || !cues.length) && tries++ < 25) {
+            setTimeout(settle, 120);
+          }
+        }());
         return;
       }
       if (attempts++ < 20) { setTimeout(enable, 100); }

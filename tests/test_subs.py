@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from stream_server import subs
+from stream_server.library import Library
 from stream_server.media import MediaInfo, Stream
 
 from .fixtures import write_config, write_srt
@@ -636,3 +637,35 @@ class TestAutoDownload(unittest.TestCase):
         self.assertEqual(len(result["tracks"]), 1)
         self.assertNotEqual(result["tracks"][0]["origin"], "subliminal")
         self.assertEqual(self._attempts(), [])
+
+
+class TestSubtitleOffset(unittest.TestCase):
+    """The offset is only remembered here; the player does the shifting."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="ss-suboff-"))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.cfg = write_config(self.root)
+        self.lib = Library(self.cfg, resolver=None)
+        path = self.cfg.library_root / "Show - S01E01.mp4"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * 2048)
+        self.lib.put("a" * 12, {
+            "root": "library", "path": str(path), "rel": path.name,
+            "filename": path.name, "kind": "series", "title": "Show",
+            "series_title": "Show", "season": 1, "episode": 1,
+            "status": "ready", "size": 2048,
+        })
+
+    def test_it_defaults_to_no_offset(self):
+        self.assertEqual((self.lib.get("a" * 12) or {}).get("sub_offset_ms", 0), 0)
+
+    def test_it_survives_being_written_and_read(self):
+        self.lib.put("a" * 12, sub_offset_ms=-2500)
+        self.assertEqual(self.lib.get("a" * 12)["sub_offset_ms"], -2500)
+
+    def test_it_does_not_disturb_the_rest_of_the_record(self):
+        self.lib.put("a" * 12, sub_offset_ms=1500)
+        record = self.lib.get("a" * 12)
+        self.assertEqual(record["episode"], 1)
+        self.assertEqual(record["status"], "ready")
