@@ -1428,10 +1428,11 @@
     if (ratio > 1.02 || ratio < 0.98) {
       player.driftWarned = true;
       var pct = Math.abs(Math.round((ratio - 1) * 1000) / 10);
-      toast('These subtitles run at a different speed to the video (about '
-        + pct + '% out), so they will drift further as the episode goes on. '
-        + 'Sync shifts the whole file and cannot fix that - try another '
-        + 'subtitle file from the Subtitles list.', 11000);
+      toast('These subtitles look timed for a different release (about '
+        + pct + '% off over the episode). If they start right but slip '
+        + 'further as it goes on, Sync cannot fix it - it shifts everything '
+        + 'by the same amount. Try another file from the Subtitles list.',
+        11000);
     }
   }
 
