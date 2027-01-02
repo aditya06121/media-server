@@ -4,14 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<title>Library</title>
+<title>PI Stream</title>
 <link rel="stylesheet" href="/static/app.css">
-<link rel="icon" href="/placeholder?t=L&amp;k=movie" type="image/svg+xml">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 </head>
 <body>
 
 <header id="topbar">
-  <h1 id="brand">Library</h1>
+  <div id="brand">
+    <svg id="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+      <rect width="32" height="32" rx="8" fill="#ff2d8e"/>
+      <path d="M6.6 9.2h18.8v3.6H6.6z" fill="#fff"/>
+      <path d="M11.1 12.8h3.6V24h-3.6z" fill="#fff"/>
+      <path d="M19.4 12.8h3.6V24h-3.6z" fill="#fff"/>
+    </svg>
+    <h1>PI Stream</h1>
+  </div>
   <nav id="tabs">
     <button class="tab" data-nav data-tab="home" tabindex="0">Home</button>
     <button class="tab" data-nav data-tab="series" tabindex="0">Series</button>
@@ -27,6 +35,8 @@
   <video id="video" playsinline preload="metadata"></video>
 
   <div id="spinner" class="hidden"><div class="spin"></div></div>
+
+  <div id="seekcue" class="hidden" aria-hidden="true"></div>
 
   <div id="upnext" class="hidden" aria-hidden="true">
     <div id="upnext-label">Up next</div>

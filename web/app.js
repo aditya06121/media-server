@@ -14,6 +14,11 @@
   var SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
   var DELAYS = [-2000, -1500, -1000, -750, -500, -250, 0, 250, 500, 750, 1000, 1500, 2000];
 
+  /* The Fire TV shell loads this page with ?tv=1. Everything behind this
+   * flag would be wrong in a browser, where there is a pointer, a window to
+   * make fullscreen, and no remote. */
+  var TV = /[?&]tv=1/.test(location.search);
+
   var state = {
     lib: null,
     tab: 'home',
@@ -421,7 +426,7 @@
    * the first thing the remote lands on is the button that resumes it. */
   function renderHome() {
     setTab('home');
-    document.title = 'Library';
+    document.title = 'PI Stream';
     var lib = state.lib;
     var nodes = [];
     var resuming = continueEntries().length ? continueEntries()[0] : null;
@@ -1300,6 +1305,27 @@
     scheduleHide();
   }
 
+  function hideControls() {
+    var player = state.player;
+    if (player && player.hideTimer) { clearTimeout(player.hideTimer); }
+    $('controls').classList.add('faded');
+    $('player').classList.add('idle');
+    panelClose();
+  }
+
+  /* While the controls are hidden the remote drives the video directly, so
+   * every press needs to say on screen what it just did. */
+  var seekCueTimer = null;
+  function showSeekCue(text) {
+    var cue = $('seekcue');
+    cue.textContent = text;
+    cue.classList.remove('hidden');
+    if (seekCueTimer) { clearTimeout(seekCueTimer); }
+    seekCueTimer = setTimeout(function () {
+      cue.classList.add('hidden');
+    }, 1100);
+  }
+
   function scheduleHide() {
     var player = state.player;
     if (!player) { return; }
@@ -1313,12 +1339,12 @@
     }, HIDE_CONTROLS_MS);
   }
 
-  function seekBy(seconds) {
+  function seekBy(seconds, quietly) {
     var video = $('video');
     if (!video.duration || isNaN(video.duration)) { return; }
     video.currentTime = Math.max(0, Math.min(video.duration - 1, video.currentTime + seconds));
     updateSeek();
-    showControls();
+    if (!quietly) { showControls(); }
   }
 
   function togglePlay() {
@@ -1982,6 +2008,15 @@
   /* ---------------- wiring ---------------- */
 
   function init() {
+    if (TV) {
+      document.body.classList.add('tv');
+      /* Left and right seek now, so the bar is a read-out and must not be a
+       * stop on the way between the buttons and the rest of the controls. */
+      var bar = $('seekbar');
+      bar.removeAttribute('data-nav');
+      bar.removeAttribute('tabindex');
+    }
+
     $('btn-play').addEventListener('click', togglePlay);
     $('btn-back10').addEventListener('click', function () { seekBy(-10); });
     $('btn-fwd10').addEventListener('click', function () { seekBy(30); });
@@ -2038,10 +2073,43 @@
       }(tabs[i]));
     }
 
-    /* Any remote key wakes the controls up. */
     window.Nav.onKey = function (action) {
       if (state.modal) { return false; }
       if (!state.player) { return false; }
+
+      var panelShowing = !$('panel').classList.contains('hidden');
+      var controlsHidden = $('controls').classList.contains('faded');
+
+      /* On the remote the video itself is the thing being operated, so with
+       * the controls out of the way the D-pad drives playback rather than
+       * moving a focus ring around. A panel on screen owns the keys instead:
+       * arrowing through subtitle options must not scrub the video. */
+      if (TV && !panelShowing) {
+        if (controlsHidden) {
+          if (action === 'enter') {
+            togglePlay();
+            showSeekCue($('video').paused ? 'Paused' : 'Playing');
+            return true;
+          }
+          if (action === 'left') {
+            seekBy(-10, true);
+            showSeekCue('\u2039\u2039 10s');
+            return true;
+          }
+          if (action === 'right') {
+            seekBy(30, true);
+            showSeekCue('30s \u203a\u203a');
+            return true;
+          }
+          if (action === 'down') { showControls(); return true; }
+          /* Up with nothing showing: stay out of the way. */
+          if (action === 'up') { return true; }
+          return false;
+        }
+        if (action === 'up') { hideControls(); return true; }
+      }
+
+      /* Any other key wakes the controls up. */
       showControls();
       if (action === 'enter' && document.activeElement === document.body) {
         togglePlay();

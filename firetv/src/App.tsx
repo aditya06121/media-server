@@ -78,7 +78,11 @@ export const App = () => {
         javaScriptEnabled
         mediaPlaybackRequiresUserAction={false}
         mixedContentMode="compatibility"
-        source={{uri: SERVER + '/'}}
+        /* ?tv=1 tells the page it is being shown on a television:
+         * the remote drives playback directly, there is no window to
+         * make fullscreen, and there is no pointer. A browser loads the
+         * same page without it and behaves as it always has. */
+        source={{uri: SERVER + '/?tv=1'}}
         onLoadStart={(_event: WebViewNavigationEvent) => {
           allowCleartext();
         }}

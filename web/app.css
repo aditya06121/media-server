@@ -31,6 +31,10 @@
   --lamp: #ffb13c;
   --lamp-ink: #241600;
 
+  /* the brand, and nowhere else: the mark is the only magenta in the
+     interface, so it never competes with the lamp for meaning */
+  --brand: #ff2d8e;
+
   /* states */
   --bad: #ff5f56;
   --danger: #cf2f26;
@@ -88,11 +92,23 @@ button:focus,
   z-index: 3;
 }
 #brand {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+#brand h1 {
   font-size: 1.15rem;
   margin: 0;
   font-weight: 700;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
   color: var(--ink);
+  white-space: nowrap;
+}
+#mark {
+  width: 1.9rem;
+  height: 1.9rem;
+  display: block;
+  flex: 0 0 auto;
 }
 #tabs { display: flex; gap: 0.4rem; flex-wrap: wrap; }
 .tab {
@@ -651,6 +667,25 @@ button:focus,
   margin: 0.5rem 0 0.1rem;
 }
 
+#seekcue {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 45;
+  padding: 1.1rem 2.2rem;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.72);
+  color: var(--ink);
+  font-size: 1.6rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  pointer-events: none;
+  white-space: nowrap;
+}
+#seekcue.hidden { display: none; }
+
 #spinner {
   position: absolute;
   inset: 0;
@@ -804,3 +839,11 @@ video::cue {
   .rail { scroll-behavior: auto; }
   .spin { animation-duration: 2.4s; }
 }
+
+/* ---- inside the Fire TV app -------------------------------------------
+ * The page is already filling the screen, so a fullscreen button has
+ * nothing to do; and the remote seeks with left and right, which makes the
+ * seek bar a read-out rather than a control. */
+body.tv #btn-full { display: none; }
+body.tv #seekbar { cursor: default; }
+body.tv #seekknob { display: none; }
