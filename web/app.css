@@ -567,73 +567,174 @@ button:focus,
 #player.idle { cursor: none; }
 #video { width: 100%; height: 100%; background: var(--black); display: block; }
 
+/* ---------- top deck ----------------------------------------------------
+   Leaving, and the option buttons, are not about where you are in the
+   episode, so they sit along the top and give the bottom back to playback.
+   It mirrors the bottom deck's fade: one press away, either way. */
+#topdeck {
+  position: absolute;
+  left: 0; right: 0; top: 0;
+  z-index: 41;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.6rem 1rem;
+  padding: var(--safe-y) var(--safe-x) 5rem;
+  background: linear-gradient(to bottom,
+    rgba(0, 0, 0, 0.88) 0%,
+    rgba(0, 0, 0, 0.6) 45%,
+    rgba(0, 0, 0, 0) 100%);
+  transition: opacity 0.28s ease,
+              transform 0.28s cubic-bezier(0.2, 0.7, 0.3, 1),
+              visibility 0s;
+}
+#topdeck.faded {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-20px);
+  pointer-events: none;
+  transition: opacity 0.28s ease,
+              transform 0.28s cubic-bezier(0.2, 0.7, 0.3, 1),
+              visibility 0s 0.28s;
+}
+/* margin, not space-between: the group stays right even on a TV, where
+   the Back button beside it is hidden. */
+#topdeck .ctlgroup { margin-left: auto; justify-content: flex-end; }
+/* A button never squeezes its own label off the edge, which is what a
+   narrow phone did to them; the group it sits in gives way instead, and its
+   buttons wrap onto another line. */
+.ctlgroup > * { flex: 0 0 auto; }
+#topdeck > .ctlgroup { flex: 1 1 auto; min-width: 0; }
+#buttons > .ctlgroup { flex: 0 1 auto; min-width: 0; }
+#btn-next { flex: 0 0 auto; }
+#btn-close .icon { width: 20px; height: 20px; }
+/* The remote has a Back button of its own, and an on-screen twin only eats
+   a press on the way to it. */
+body.tv #btn-close { display: none; }
+
+/* The deck rises into place rather than appearing, which reads as the
+   picture making room for it. visibility, not just opacity, is what keeps a
+   faded control out of the remote's reach. */
 #controls {
   position: absolute;
   left: 0; right: 0; bottom: 0;
-  padding: 6rem var(--safe-x) var(--safe-y);
-  background: linear-gradient(to top, rgba(0, 0, 0, 0.94) 22%, rgba(0, 0, 0, 0));
-  transition: opacity 0.25s ease;
+  padding: 10rem var(--safe-x) var(--safe-y);
+  background: linear-gradient(to top,
+    rgba(0, 0, 0, 0.97) 0%,
+    rgba(0, 0, 0, 0.94) 38%,
+    rgba(0, 0, 0, 0.78) 62%,
+    rgba(0, 0, 0, 0.34) 84%,
+    rgba(0, 0, 0, 0) 100%);
+  transition: opacity 0.28s ease,
+              transform 0.28s cubic-bezier(0.2, 0.7, 0.3, 1),
+              visibility 0s;
 }
-#controls.faded { opacity: 0; pointer-events: none; }
+#controls.faded {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(20px);
+  pointer-events: none;
+  transition: opacity 0.28s ease,
+              transform 0.28s cubic-bezier(0.2, 0.7, 0.3, 1),
+              visibility 0s 0.28s;
+}
 
+/* Show above episode: the series is context, the episode is what you are
+   watching, so they are not the same size. */
+#ctl-show {
+  font-size: 1rem;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.66);
+  letter-spacing: 0.01em;
+  margin-bottom: 0.15rem;
+}
+#ctl-show:empty { display: none; }
 #ctl-title {
-  font-size: 1.3rem;
+  font-size: 1.7rem;
   font-weight: 700;
-  margin-bottom: 0.9rem;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  margin-bottom: 1.4rem;
+  text-wrap: balance;
 }
 
-#seekrow { display: flex; align-items: center; gap: 1.1rem; }
-#time-now, #time-total {
-  font-variant-numeric: tabular-nums;
-  color: var(--dim);
-  min-width: 4.5rem;
-  font-size: 0.95rem;
-}
-#time-total { text-align: right; }
+/* ---------- seek bar ---------- */
+/* A 28px row carries a 6px line: the line is the right weight to look at,
+   the row is the right size to hit. */
 #seekbar {
   position: relative;
-  flex: 1 1 auto;
-  height: 6px;
-  background: rgba(255, 255, 255, 0.22);
-  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  height: 28px;
   cursor: pointer;
+  outline-offset: 2px;
 }
-/* A 6px bar is the right weight to look at, but not to hit. The padded
-   hitbox keeps the target comfortable without thickening the line. */
-#seekbar::before {
-  content: "";
-  position: absolute;
-  left: 0; right: 0;
-  top: -22px; bottom: -22px;
+#seektrack {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  overflow: hidden;
+  transition: height 0.18s cubic-bezier(0.2, 0.7, 0.3, 1);
 }
-#seekfill {
+#seekbar:hover #seektrack,
+#seekbar:focus #seektrack { height: 11px; }
+#seekbuf, #seekfill {
   position: absolute;
   left: 0; top: 0; bottom: 0;
   width: 0;
-  background: var(--lamp);
   border-radius: 999px;
 }
+#seekbuf { background: rgba(255, 255, 255, 0.26); }
+/* Position arrives four times a second; a short linear ease turns that into
+   a slide instead of a tick. */
+#seekfill { background: var(--lamp); transition: width 0.22s linear; }
+#seekbar.scrubbing #seekfill { transition: none; }
 #seekknob {
   position: absolute;
   top: 50%;
   left: 0;
-  width: 18px;
-  height: 18px;
-  margin: -9px 0 0 -9px;
+  width: 16px;
+  height: 16px;
+  margin: -8px 0 0 -8px;
   border-radius: 50%;
   background: var(--lamp);
+  transform: scale(0.85);
+  transition: transform 0.18s cubic-bezier(0.2, 0.7, 0.3, 1), left 0.22s linear;
 }
-#seekbar:focus { outline-offset: 8px; }
+#seekbar:hover #seekknob,
+#seekbar:focus #seekknob { transform: scale(1.25); }
+#seekbar.scrubbing #seekknob { transition: transform 0.18s ease; }
 
+#times {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 0.55rem;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 1rem;
+  font-weight: 500;
+}
+
+/* ---------- transport ---------- */
 #buttons {
   display: flex;
-  gap: 0.55rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
   flex-wrap: wrap;
-  margin-top: 1.2rem;
+  margin-top: 1.4rem;
 }
+#btn-next { padding: 0.8rem 1.4rem; margin-left: auto; }
+.ctlgroup { display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; }
+
 .ctl {
-  background: rgba(255, 255, 255, 0.12);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  background: rgba(255, 255, 255, 0.13);
   color: var(--ink);
   border: 0;
   border-radius: var(--r-row);
@@ -643,17 +744,89 @@ button:focus,
   cursor: pointer;
   min-height: 52px;
   min-width: 52px;
+  white-space: nowrap;
   font-family: inherit;
+  transition: background-color 0.16s ease,
+              color 0.16s ease,
+              transform 0.16s cubic-bezier(0.2, 0.7, 0.3, 1);
 }
-.ctl.primary { background: var(--ink); color: var(--black); }
+.ctl:hover { background: rgba(255, 255, 255, 0.22); }
+.ctl:focus { transform: scale(1.07); }
+.ctl:active { transform: scale(0.96); }
+.ctl[disabled] { opacity: 0.5; cursor: default; transform: none; }
+.ctl .icon {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: 0 0 auto;
+}
 
+/* The action the deck is for. */
+.ctl.primary { background: var(--ink); color: var(--black); }
+.ctl.primary:hover { background: #fff; }
+
+/* A setting that is currently in force. Distinct from .primary, which is an
+   action: white fill reading as both "press this" and "this one is on" is
+   what made the panels ambiguous. */
+.ctl.on { color: var(--lamp); }
+.ctl.on::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--lamp);
+  flex: 0 0 auto;
+}
+
+.ctl.skip { padding: 0.7rem 1.05rem; font-variant-numeric: tabular-nums; }
+.ctl.skip .icon { width: 19px; height: 19px; stroke-width: 2.4; }
+
+.ctl.round {
+  width: 68px;
+  height: 68px;
+  min-height: 68px;
+  border-radius: 50%;
+  padding: 0;
+  margin: 0 0.35rem;
+}
+.ctl.round .icon { width: 30px; height: 30px; }
+/* One button, two glyphs, stacked so the swap is a cross-fade rather than a
+   jump. */
+#btn-play { position: relative; }
+#btn-play .icon {
+  position: absolute;
+  top: 50%; left: 50%;
+  margin: -15px 0 0 -15px;
+  transition: opacity 0.18s ease, transform 0.18s cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+#btn-play .i-pause { opacity: 0; transform: scale(0.7); }
+#btn-play .i-play { opacity: 1; transform: scale(1); }
+#btn-play.playing .i-pause { opacity: 1; transform: scale(1); }
+#btn-play.playing .i-play { opacity: 0; transform: scale(0.7); }
+
+#btn-next .icon { width: 20px; height: 20px; }
+#btn-next.hidden { display: none; }
+
+/* ---------- option panel ---------- */
 #panel {
-  margin-top: 1.1rem;
+  position: absolute;
+  top: calc(var(--safe-y) + 62px);
+  right: var(--safe-x);
   background: rgba(19, 22, 27, 0.97);
   border: 1px solid var(--line);
   border-radius: var(--r-panel);
   padding: 1.1rem 1.2rem;
-  max-width: 640px;
+  width: min(640px, calc(100vw - 2 * var(--safe-x)));
+  box-shadow: 0 18px 54px rgba(0, 0, 0, 0.72);
+  animation: panel-in 0.2s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes panel-in {
+  from { opacity: 0; transform: translateY(-12px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
 #panel h3 { margin: 0 0 0.8rem; font-size: 1.05rem; font-weight: 650; }
 #panel .opts { display: flex; gap: 0.5rem; flex-wrap: wrap; }
@@ -667,11 +840,11 @@ button:focus,
   margin: 0.5rem 0 0.1rem;
 }
 
+/* ---------- what a remote press just did ---------- */
 #seekcue {
   position: absolute;
   left: 50%;
   top: 50%;
-  transform: translate(-50%, -50%);
   z-index: 45;
   padding: 1.1rem 2.2rem;
   border-radius: 999px;
@@ -683,8 +856,37 @@ button:focus,
   letter-spacing: -0.01em;
   pointer-events: none;
   white-space: nowrap;
+  animation: cue-in 0.16s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes cue-in {
+  from { opacity: 0; transform: translate(-50%, -50%) scale(0.9); }
+  to   { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 }
 #seekcue.hidden { display: none; }
+
+/* With the deck hidden the remote still seeks, so the one thing it must
+   not take away is any sense of where in the episode you are. */
+#ghostbar {
+  position: absolute;
+  left: var(--safe-x);
+  right: var(--safe-x);
+  bottom: calc(var(--safe-y) + 6px);
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  z-index: 44;
+  pointer-events: none;
+  overflow: hidden;
+  animation: cue-fade 0.16s ease both;
+}
+#ghostbar.hidden { display: none; }
+#ghostbar > span {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--lamp);
+}
+@keyframes cue-fade { from { opacity: 0; } to { opacity: 1; } }
 
 #spinner {
   position: absolute;
@@ -703,6 +905,9 @@ button:focus,
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* Clear of the control deck, which owns the bottom of the screen whenever
+   a video is open. */
+#player:not(.hidden) ~ #toast { bottom: 26vh; }
 #toast {
   position: fixed;
   left: 50%;
@@ -717,6 +922,11 @@ button:focus,
   z-index: 100;
   max-width: 80vw;
   text-align: center;
+  animation: toast-in 0.2s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes toast-in {
+  from { opacity: 0; transform: translate(-50%, 10px); }
+  to   { opacity: 1; transform: translate(-50%, 0); }
 }
 
 /* ---------- video's own subtitle rendering ---------- */
@@ -727,20 +937,25 @@ video::cue {
 }
 
 /* ---------- up next ----------------------------------------------------
- * Sits bottom-right, out of the way of the controls, which share the bottom
- * edge. It must be reachable with the remote while a video is still
- * playing, so it is a real focus scope rather than a toast. */
+ * Sits bottom-right, clear of the deck along the bottom edge. It must be
+ * reachable with the remote while a video is still playing, so it is a real
+ * focus scope rather than a toast. */
 #upnext {
   position: absolute;
   right: var(--safe-x);
-  bottom: 14vh;
+  bottom: 23vh;
   z-index: 40;
   max-width: 34rem;
-  padding: 1.4rem 1.6rem;
+  padding: 1.4rem 1.6rem 1.1rem;
   border-radius: var(--r-panel);
   background: rgba(19, 22, 27, 0.96);
   border: 1px solid var(--line);
   box-shadow: 0 16px 50px rgba(0, 0, 0, 0.7);
+  animation: upnext-in 0.3s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes upnext-in {
+  from { opacity: 0; transform: translateX(32px); }
+  to   { opacity: 1; transform: translateX(0); }
 }
 #upnext.hidden { display: none; }
 #upnext-label {
@@ -756,6 +971,25 @@ video::cue {
   margin-bottom: 1.1rem;
 }
 #upnext-buttons { display: flex; gap: 0.7rem; flex-wrap: wrap; }
+/* The countdown as a line rather than only a number, so it can be read
+   without reading. */
+#upnext-bar {
+  height: 3px;
+  margin-top: 1.1rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+  opacity: 0;
+}
+#upnext-bar.counting { opacity: 1; }
+#upnext-bar > span {
+  display: block;
+  height: 100%;
+  width: 100%;
+  background: var(--lamp);
+  transform-origin: left center;
+  transition: transform 1s linear;
+}
 
 /* ---------- confirmation dialog ----------------------------------------
  * Deliberately heavy: it is the only thing in the UI that destroys
@@ -830,12 +1064,30 @@ video::cue {
     background: linear-gradient(to top, var(--black) 6%, rgba(0, 0, 0, 0.55) 100%);
   }
   .hero-blurb { display: none; }
-  #controls { padding: 4rem var(--safe-x) var(--safe-y); }
-  #upnext { right: var(--safe-x); left: var(--safe-x); max-width: none; bottom: 16vh; }
+  #controls { padding: 5rem var(--safe-x) var(--safe-y); }
+  #topdeck { padding: var(--safe-y) var(--safe-x) 3rem; }
+  /* Once the buttons have wrapped, a fixed offset lands on top of them:
+     hang the panel off the bottom of the deck instead. */
+  #panel {
+    top: 100%;
+    left: var(--safe-x);
+    right: var(--safe-x);
+    width: auto;
+  }
+  #buttons { justify-content: flex-start; }
+  #btn-next { margin-left: 0; }
+  #ctl-title { font-size: 1.25rem; margin-bottom: 1rem; }
+  #buttons { margin-top: 1.1rem; gap: 0.6rem; }
+  .ctl.round { width: 58px; height: 58px; min-height: 58px; }
+  .ctl.round .icon { width: 26px; height: 26px; margin: -13px 0 0 -13px; }
+  #upnext { right: var(--safe-x); left: var(--safe-x); max-width: none; bottom: 24vh; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tile, .epcard, #controls { transition: none; }
+  .tile, .epcard, #controls, .ctl, #seektrack, #seekknob,
+  #seekfill, #btn-play .icon, #upnext-bar > span { transition: none; }
+  .tile:focus, .epcard:focus, .ctl:focus, .ctl:active { transform: none; }
+  #panel, #seekcue, #toast, #upnext { animation: none; }
   .rail { scroll-behavior: auto; }
   .spin { animation-duration: 2.4s; }
 }
@@ -847,3 +1099,8 @@ video::cue {
 body.tv #btn-full { display: none; }
 body.tv #seekbar { cursor: default; }
 body.tv #seekknob { display: none; }
+/* Nothing hovers on a TV, and a hover rule that sticks after a synthetic
+   pointer event leaves a control looking picked when it is not. */
+body.tv .ctl:hover { background: rgba(255, 255, 255, 0.13); }
+body.tv .ctl.primary:hover { background: var(--ink); }
+body.tv #seekbar:hover #seektrack { height: 6px; }

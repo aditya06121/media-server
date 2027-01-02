@@ -976,6 +976,14 @@
     section.setAttribute('aria-hidden', 'false');
     panel.classList.add('hidden');
     $('spinner').classList.remove('hidden');
+    $('btn-next').classList.add('hidden');
+    $('ctl-show').textContent = '';
+    $('ctl-title').textContent = '';
+    /* The library is still in the document behind the player, and without
+     * this the arrow keys walk straight into it: focus ends up on a tile
+     * nobody can see while the video plays, and Enter opens it. */
+    window.Nav.trap(section);
+    $('topdeck').classList.remove('faded');
 
     api('/api/title/' + vid).then(function (item) {
       /* On a slow link this can land after the viewer has already moved to
@@ -985,13 +993,19 @@
       player.next = item.next || null;
       player.subOffsetMs = item.sub_offset_ms || 0;
       document.title = item.title || 'Playing';
+      /* The series is context and the episode is the thing being watched, so
+       * they are two lines at two sizes rather than one run-on string. */
+      var show = '';
       var heading = item.title || item.filename;
       if (item.kind === 'series' && item.episode !== null && item.episode !== undefined) {
-        heading += '\u00a0\u00a0\u00a0S' + (item.season < 10 ? '0' : '') + item.season
+        show = item.title || '';
+        heading = 'S' + (item.season < 10 ? '0' : '') + item.season
           + 'E' + (item.episode < 10 ? '0' : '') + item.episode;
-        if (item.episode_title) { heading += '\u00a0\u00a0\u00a0' + item.episode_title; }
+        if (item.episode_title) { heading += '\u00a0\u00a0\u00b7\u00a0\u00a0' + item.episode_title; }
       }
+      $('ctl-show').textContent = show;
       $('ctl-title').textContent = heading;
+      showNextButton(player);
 
       if (item.status === 'may_not_play') {
         toast(unsupportedWarning(item), 7000);
@@ -1107,6 +1121,19 @@
     return parts.length ? parts.join('\u00a0\u00a0\u00a0') : (next.title || 'Next episode');
   }
 
+  /* The next episode is worth a press at any point, not only in the last
+   * half minute: "I have seen enough of this one" is a normal thing to feel.
+   * The control disappears entirely when there is nothing after this. */
+  function showNextButton(player) {
+    var button = $('btn-next');
+    if (player && player.next) {
+      button.classList.remove('hidden');
+      button.title = 'Next: ' + nextLabel(player.next);
+    } else {
+      button.classList.add('hidden');
+    }
+  }
+
   function hideUpNext(player) {
     if (player && player.upNextTimer) {
       clearInterval(player.upNextTimer);
@@ -1116,13 +1143,42 @@
     var box = $('upnext');
     box.classList.add('hidden');
     box.setAttribute('aria-hidden', 'true');
+    $('upnext-bar').classList.remove('counting');
+    $('ghostbar').classList.add('hidden');
+  }
+
+  /* Which series an episode belongs to, for the way back out. */
+  function seriesKeyForVid(vid) {
+    if (!state.lib || !state.lib.series) { return null; }
+    for (var i = 0; i < state.lib.series.length; i++) {
+      var series = state.lib.series[i];
+      for (var j = 0; j < series.seasons.length; j++) {
+        var episodes = series.seasons[j].episodes;
+        for (var k = 0; k < episodes.length; k++) {
+          if (episodes[k].vid === vid) { return series.key; }
+        }
+      }
+    }
+    return null;
+  }
+
+  /* Back out of the player to where the episode lives, rather than stepping
+   * back down the episodes already watched. */
+  function leavePlayer() {
+    var player = state.player;
+    var key = player ? seriesKeyForVid(player.vid) : null;
+    var target = key ? '#/series/' + encodeURIComponent(key) : '#/';
+    if (location.hash === target) { render(); return; }
+    location.replace(target);
   }
 
   function goToNext(player) {
     if (!player || !player.next) { return; }
     var vid = player.next.vid;
     hideUpNext(player);
-    location.hash = '#/play/' + vid;
+    /* Replaced, not pushed: running through a season should not build a
+     * stack of episodes for Back to walk back down one at a time. */
+    location.replace('#/play/' + vid);
   }
 
   function showUpNext(player, counting) {
@@ -1154,13 +1210,23 @@
 
     /* Never start something known not to play on its own: that looks like a
      * crash rather than a choice.  Offer it instead. */
+    var bar = $('upnext-bar');
+    var barFill = bar.firstChild;
     if (!counting || !playable) {
       label.textContent = playable ? 'Up next' : 'Up next, may not play';
+      bar.classList.remove('counting');
+      barFill.style.transition = 'none';
+      barFill.style.transform = 'scaleX(1)';
       return;
     }
 
     player.upNextLeft = UPNEXT_COUNT_S;
-    label.textContent = 'Up next in ' + player.upNextLeft;
+    label.textContent = 'Up next in ' + player.upNextLeft + 's';
+    /* The bar empties a second at a time alongside the number, so the
+     * countdown can be read at a glance from across a room. */
+    bar.classList.add('counting');
+    barFill.style.transition = 'none';
+    barFill.style.transform = 'scaleX(1)';
     /* On a remote Enter has to land on something: once the video is over
      * there is nothing else worth pressing. */
     try { playBtn.focus(); } catch (e) { /* ignore */ }
@@ -1171,7 +1237,9 @@
         goToNext(player);
         return;
       }
-      label.textContent = 'Up next in ' + player.upNextLeft;
+      label.textContent = 'Up next in ' + player.upNextLeft + 's';
+      barFill.style.transition = 'transform 1s linear';
+      barFill.style.transform = 'scaleX(' + (player.upNextLeft / UPNEXT_COUNT_S) + ')';
     }, 1000);
   }
 
@@ -1254,6 +1322,13 @@
     $('player').classList.add('hidden');
     $('player').setAttribute('aria-hidden', 'true');
     $('panel').classList.add('hidden');
+    $('btn-next').classList.add('hidden');
+    $('seekbar').classList.remove('scrubbing');
+    $('ghostbar').classList.add('hidden');
+    $('seekcue').classList.add('hidden');
+    $('topdeck').classList.remove('faded');
+    window.Nav.trap(null);
+    lastControl = null;
     state.panel = null;
     state.player = null;
   }
@@ -1276,16 +1351,38 @@
   function updateSeek() {
     var video = $('video');
     var duration = video.duration;
-    var fraction = (duration && !isNaN(duration)) ? (video.currentTime / duration) : 0;
+    var known = duration && !isNaN(duration);
+    var fraction = known ? (video.currentTime / duration) : 0;
     $('seekfill').style.width = (fraction * 100) + '%';
     $('seekknob').style.left = (fraction * 100) + '%';
     $('time-now').textContent = fmtTime(video.currentTime);
-    $('time-total').textContent = (duration && !isNaN(duration)) ? fmtTime(duration) : '--:--';
+    /* Time remaining, not total: "how long until this is over" is the
+     * question anyone actually has mid-episode. */
+    $('time-left').textContent = known
+      ? '\u2212' + fmtTime(Math.max(0, duration - video.currentTime))
+      : '--:--';
     $('seekbar').setAttribute('aria-valuenow', String(Math.round(fraction * 100)));
+
+    /* How much has arrived, drawn behind the played part. */
+    var buffered = 0;
+    try {
+      if (known && video.buffered && video.buffered.length) {
+        for (var i = 0; i < video.buffered.length; i++) {
+          if (video.buffered.start(i) <= video.currentTime
+              && video.buffered.end(i) >= video.currentTime) {
+            buffered = video.buffered.end(i) / duration;
+          }
+        }
+      }
+    } catch (e) { /* buffered throws on some states; the bar can wait */ }
+    $('seekbuf').style.width = (Math.max(fraction, buffered) * 100) + '%';
   }
 
   function updatePlayButton() {
-    $('btn-play').textContent = $('video').paused ? 'Play' : 'Pause';
+    var paused = $('video').paused;
+    var button = $('btn-play');
+    button.classList.toggle('playing', !paused);
+    button.setAttribute('aria-label', paused ? 'Play' : 'Pause');
   }
 
   var lastPointerWake = 0;
@@ -1299,18 +1396,61 @@
     if (state.player) { showControls(); }
   }
 
+  /* Which control the viewer was last on, so that bringing the deck back
+   * puts them where they left off instead of at the start of the row. */
+  var lastControl = null;
+
+  /* The chrome is two decks, top and bottom, that come and go together. */
+  function deckContains(node) {
+    return $('controls').contains(node) || $('topdeck').contains(node);
+  }
+
+  function focusInControls() {
+    var active = document.activeElement;
+    return !!(active && active !== document.body && deckContains(active));
+  }
+
+  function setDeckFaded(faded) {
+    $('controls').classList.toggle('faded', faded);
+    $('topdeck').classList.toggle('faded', faded);
+    $('player').classList.toggle('idle', faded);
+  }
+
   function showControls() {
-    $('controls').classList.remove('faded');
-    $('player').classList.remove('idle');
+    setDeckFaded(false);
+    $('ghostbar').classList.add('hidden');
+    /* A deck nobody is standing on cannot be driven by a remote: the first
+     * arrow press would otherwise set off from whatever the page focused
+     * last, which after opening a video is a tile behind the player. */
+    if (!focusInControls() && !upNextHasFocus()) {
+      var target = (lastControl && deckContains(lastControl)
+        && !lastControl.classList.contains('hidden'))
+        ? lastControl : $('btn-play');
+      try { target.focus(); } catch (e) { /* ignore */ }
+    }
     scheduleHide();
+  }
+
+  function upNextHasFocus() {
+    var active = document.activeElement;
+    return !!(active && $('upnext').contains(active)
+      && !$('upnext').classList.contains('hidden'));
+  }
+
+  /* Letting go of focus on the way out is what stops a button coming back
+   * still wearing its ring, and what lets Enter mean "pause" again. */
+  function dropControlFocus() {
+    if (!focusInControls()) { return; }
+    lastControl = document.activeElement;
+    try { lastControl.blur(); } catch (e) { /* ignore */ }
   }
 
   function hideControls() {
     var player = state.player;
     if (player && player.hideTimer) { clearTimeout(player.hideTimer); }
-    $('controls').classList.add('faded');
-    $('player').classList.add('idle');
     panelClose();
+    dropControlFocus();
+    setDeckFaded(true);
   }
 
   /* While the controls are hidden the remote drives the video directly, so
@@ -1320,10 +1460,22 @@
     var cue = $('seekcue');
     cue.textContent = text;
     cue.classList.remove('hidden');
+
+    /* The cue says how far the press went; the line says where that left
+     * you in the episode, which the hidden deck would otherwise take away. */
+    var video = $('video');
+    var ghost = $('ghostbar');
+    if (video.duration && !isNaN(video.duration)) {
+      ghost.firstChild.style.width =
+        ((video.currentTime / video.duration) * 100) + '%';
+      ghost.classList.remove('hidden');
+    }
+
     if (seekCueTimer) { clearTimeout(seekCueTimer); }
     seekCueTimer = setTimeout(function () {
       cue.classList.add('hidden');
-    }, 1100);
+      ghost.classList.add('hidden');
+    }, 1400);
   }
 
   function scheduleHide() {
@@ -1334,8 +1486,8 @@
     if (video.paused) { return; }
     player.hideTimer = setTimeout(function () {
       if (!$('panel').classList.contains('hidden')) { return; }
-      $('controls').classList.add('faded');
-      $('player').classList.add('idle');
+      dropControlFocus();
+      setDeckFaded(true);
     }, HIDE_CONTROLS_MS);
   }
 
@@ -1364,9 +1516,21 @@
     setTimeout(function () { window.Nav.focusFirst(panel); }, 30);
   }
 
+  var PANEL_OWNERS = { speed: 'btn-speed', subs: 'btn-subs', audio: 'btn-audio' };
+
   function panelClose() {
-    $('panel').classList.add('hidden');
+    var panel = $('panel');
+    var hadFocus = panel.contains(document.activeElement);
+    var owner = PANEL_OWNERS[state.panel];
+    panel.classList.add('hidden');
     state.panel = null;
+    /* Closing a panel must not drop focus into nowhere, or the next arrow
+     * press has to guess where it was. Go back to the button that opened
+     * it, which is also where the eye already is. */
+    if (hadFocus && owner && state.player
+        && !$('topdeck').classList.contains('faded')) {
+      try { $(owner).focus(); } catch (e) { /* ignore */ }
+    }
     scheduleHide();
   }
 
@@ -1394,14 +1558,15 @@
     var video = $('video');
     var buttons = SPEEDS.map(function (speed, index) {
       return el('button', {
-        cls: 'ctl' + (index === player.speedIndex ? ' primary' : ''),
+        cls: 'ctl' + (index === player.speedIndex ? ' on' : ''),
+        'aria-pressed': index === player.speedIndex ? 'true' : 'false',
         'data-nav': '', tabindex: '0', type: 'button',
         text: speed.toFixed(2).replace(/0$/, '').replace(/\.$/, '') + '\u00d7',
         on: {
           click: function () {
             player.speedIndex = index;
             video.playbackRate = speed;
-            $('btn-speed').textContent = 'Speed ' + speed + '\u00d7';
+            $('btn-speed').textContent = speed + '\u00d7';
             panelClose();
             toast('Speed ' + speed + '\u00d7');
           }
@@ -1461,8 +1626,13 @@
     if (!player) { return; }
     var nodes = [];
 
+    /* Which one is on has to be visible, or the list is a row of identical
+     * buttons and the only way to find out is to press one. */
+    var current = activeTrackId();
     nodes.push(el('button', {
-      cls: 'ctl', 'data-nav': '', tabindex: '0', type: 'button', text: 'Off',
+      cls: 'ctl' + (current ? '' : ' on'), 'data-nav': '', tabindex: '0',
+      type: 'button', text: 'Off',
+      'aria-pressed': current ? 'false' : 'true',
       on: {
         click: function () {
           hideAllTracks();
@@ -1474,8 +1644,10 @@
 
     data.tracks.forEach(function (track, index) {
       nodes.push(el('button', {
-        cls: 'ctl', 'data-nav': '', tabindex: '0', type: 'button',
+        cls: 'ctl' + (current === track.id ? ' on' : ''),
+        'data-nav': '', tabindex: '0', type: 'button',
         text: trackLabel(track, index),
+        'aria-pressed': current === track.id ? 'true' : 'false',
         on: {
           click: function () {
             showTrack(track);
@@ -1493,7 +1665,7 @@
       }));
     } else if (data.subliminal) {
       nodes.push(el('button', {
-        cls: 'ctl primary', 'data-nav': '', tabindex: '0', type: 'button',
+        cls: 'ctl', 'data-nav': '', tabindex: '0', type: 'button',
         text: data.tracks.length ? 'Find more\u2026' : 'Search online\u2026',
         on: { click: function () { openSubsSearchPanel(data); } }
       }));
@@ -1570,7 +1742,10 @@
     var label = track.label || ('Track ' + (index + 1));
     var where = { external: 'file', embedded: 'in video', subliminal: 'downloaded' };
     var origin = where[track.origin];
-    return origin ? label + '  (' + origin + ')' : label;
+    /* Some sources already name themselves in the label the server sends,
+     * and saying it twice is how "ENG (downloaded) (downloaded)" happens. */
+    if (!origin || label.toLowerCase().indexOf('(' + origin) !== -1) { return label; }
+    return label + '  (' + origin + ')';
   }
 
   function subsNote(data) {
@@ -1604,7 +1779,8 @@
       nodes.push(el('div', { cls: 'panelrow', text: 'Language' }));
       languages.forEach(function (code) {
         nodes.push(el('button', {
-          cls: 'ctl' + (code === player.subsLanguage ? ' primary' : ''),
+          cls: 'ctl' + (code === player.subsLanguage ? ' on' : ''),
+          'aria-pressed': code === player.subsLanguage ? 'true' : 'false',
           'data-nav': '', tabindex: '0', type: 'button', text: code,
           on: {
             click: function () { player.subsLanguage = code; draw(); }
@@ -1615,13 +1791,15 @@
       if (providers.length) {
         nodes.push(el('div', { cls: 'panelrow', text: 'Source' }));
         nodes.push(el('button', {
-          cls: 'ctl' + (player.subsProvider === '' ? ' primary' : ''),
+          cls: 'ctl' + (player.subsProvider === '' ? ' on' : ''),
+          'aria-pressed': player.subsProvider === '' ? 'true' : 'false',
           'data-nav': '', tabindex: '0', type: 'button', text: 'Best match',
           on: { click: function () { player.subsProvider = ''; draw(); } }
         }));
         providers.forEach(function (name) {
           nodes.push(el('button', {
-            cls: 'ctl' + (name === player.subsProvider ? ' primary' : ''),
+            cls: 'ctl' + (name === player.subsProvider ? ' on' : ''),
+            'aria-pressed': name === player.subsProvider ? 'true' : 'false',
             'data-nav': '', tabindex: '0', type: 'button', text: name,
             on: { click: function () { player.subsProvider = name; draw(); } }
           }));
@@ -1676,6 +1854,18 @@
         }
       })
       .catch(function (err) { toast('Could not search: ' + err.message); });
+  }
+
+  /* The id of the subtitle track currently showing, or '' for none. */
+  function activeTrackId() {
+    var player = state.player;
+    if (!player || !player.trackEls) { return ''; }
+    for (var id in player.trackEls) {
+      if (!Object.prototype.hasOwnProperty.call(player.trackEls, id)) { continue; }
+      var node = player.trackEls[id];
+      if (node && node.track && node.track.mode === 'showing') { return id; }
+    }
+    return '';
   }
 
   function hideAllTracks() {
@@ -1819,7 +2009,8 @@
       nodes.push(el('div', { cls: 'panelrow', text: 'Audio track' }));
       tracks.forEach(function (track) {
         nodes.push(el('button', {
-          cls: 'ctl' + (track.track === currentTrack ? ' primary' : ''),
+          cls: 'ctl' + (track.track === currentTrack ? ' on' : ''),
+          'aria-pressed': track.track === currentTrack ? 'true' : 'false',
           'data-nav': '', tabindex: '0', type: 'button',
           text: (track.track + 1) + '. ' + track.label,
           on: { click: function () { applyAudioTrack(track); } }
@@ -1830,7 +2021,8 @@
     nodes.push(el('div', { cls: 'panelrow', text: 'Sync' }));
     DELAYS.forEach(function (ms) {
       nodes.push(el('button', {
-        cls: 'ctl' + (ms === currentDelay ? ' primary' : ''),
+        cls: 'ctl' + (ms === currentDelay ? ' on' : ''),
+        'aria-pressed': ms === currentDelay ? 'true' : 'false',
         'data-nav': '', tabindex: '0', type: 'button',
         text: ms === 0 ? 'In sync' : (ms > 0 ? '+' : '') + (ms / 1000) + 's',
         on: { click: function () { applyAudioDelay(ms); } }
@@ -2023,8 +2215,9 @@
     $('btn-speed').addEventListener('click', panelToggle('speed', openSpeedPanel));
     $('btn-subs').addEventListener('click', panelToggle('subs', openSubsPanel));
     $('btn-audio').addEventListener('click', panelToggle('audio', openAudioPanel));
+    $('btn-next').addEventListener('click', function () { goToNext(state.player); });
     $('btn-full').addEventListener('click', toggleFullscreen);
-    $('btn-close').addEventListener('click', function () { history.back(); });
+    $('btn-close').addEventListener('click', leavePlayer);
 
     /* The seek bar keeps left/right for itself.  stopPropagation() is enough
      * because nav.js listens on document in the bubble phase. */
@@ -2054,13 +2247,29 @@
       showControls();
     }, false);
 
-    $('seekbar').addEventListener('click', function (event) {
+    /* Click to jump, hold to scrub. The fill's smoothing transition is off
+     * while dragging so the bar tracks the pointer instead of chasing it. */
+    var bar = $('seekbar');
+    function seekToPointer(clientX) {
       var video = $('video');
       if (!video.duration || isNaN(video.duration)) { return; }
-      var rect = this.getBoundingClientRect();
-      var fraction = (event.clientX - rect.left) / rect.width;
+      var rect = bar.getBoundingClientRect();
+      var fraction = (clientX - rect.left) / rect.width;
       video.currentTime = Math.max(0, Math.min(1, fraction)) * video.duration;
       updateSeek();
+    }
+    bar.addEventListener('mousedown', function (event) {
+      bar.classList.add('scrubbing');
+      seekToPointer(event.clientX);
+      event.preventDefault();
+    }, false);
+    document.addEventListener('mousemove', function (event) {
+      if (!bar.classList.contains('scrubbing')) { return; }
+      seekToPointer(event.clientX);
+      showControls();
+    }, false);
+    document.addEventListener('mouseup', function () {
+      bar.classList.remove('scrubbing');
     }, false);
 
     var tabs = document.querySelectorAll('#tabs .tab');
@@ -2093,12 +2302,14 @@
           }
           if (action === 'left') {
             seekBy(-10, true);
-            showSeekCue('\u2039\u2039 10s');
+            showSeekCue('\u2039\u2039\u00a010s\u00a0\u00a0\u00a0'
+              + fmtTime($('video').currentTime));
             return true;
           }
           if (action === 'right') {
             seekBy(30, true);
-            showSeekCue('30s \u203a\u203a');
+            showSeekCue('30s\u00a0\u203a\u203a\u00a0\u00a0\u00a0'
+              + fmtTime($('video').currentTime));
             return true;
           }
           if (action === 'down') { showControls(); return true; }
@@ -2106,7 +2317,13 @@
           if (action === 'up') { return true; }
           return false;
         }
-        if (action === 'up') { hideControls(); return true; }
+        /* Up is "go up", and at the top of the chrome that means out of the
+         * way. One rule, and it never traps focus in the top deck. */
+        if (action === 'up') {
+          if (window.Nav.move('up')) { scheduleHide(); return true; }
+          hideControls();
+          return true;
+        }
       }
 
       /* Any other key wakes the controls up. */
@@ -2122,9 +2339,9 @@
       if (state.modal) { closeModal(); return true; }
       if (state.player && !$('panel').classList.contains('hidden')) {
         panelClose();
-        window.Nav.focusFirst($('buttons'));
         return true;
       }
+      if (state.player) { leavePlayer(); return true; }
       if (location.hash && location.hash !== '#/' && location.hash !== '#') {
         history.back();
         return true;

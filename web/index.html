@@ -37,6 +37,7 @@
   <div id="spinner" class="hidden"><div class="spin"></div></div>
 
   <div id="seekcue" class="hidden" aria-hidden="true"></div>
+  <div id="ghostbar" class="hidden" aria-hidden="true"><span></span></div>
 
   <div id="upnext" class="hidden" aria-hidden="true">
     <div id="upnext-label">Up next</div>
@@ -45,33 +46,79 @@
       <button id="upnext-play" class="ctl primary" data-nav tabindex="0">Play now</button>
       <button id="upnext-stop" class="ctl" data-nav tabindex="0">Stay here</button>
     </div>
+    <div id="upnext-bar"><span></span></div>
+  </div>
+
+  <!-- Chrome that is not about the moment you are at in the episode lives
+       along the top, which leaves the bottom deck to playback itself. -->
+  <div id="topdeck">
+    <button id="btn-close" class="ctl" data-nav tabindex="0" type="button">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <path d="M19 12H5M11 6l-6 6 6 6"/>
+      </svg><span>Back</span>
+    </button>
+    <div class="ctlgroup">
+      <button id="btn-subs" class="ctl" data-nav tabindex="0" type="button">Subtitles</button>
+      <button id="btn-audio" class="ctl" data-nav tabindex="0" type="button">Audio</button>
+      <button id="btn-speed" class="ctl" data-nav tabindex="0" type="button">1.0&times;</button>
+      <button id="btn-full" class="ctl" data-nav tabindex="0" type="button">Fullscreen</button>
+    </div>
+    <div id="panel" class="hidden"></div>
   </div>
 
   <div id="controls">
-    <div id="ctl-title"></div>
+    <div id="ctl-meta">
+      <div id="ctl-show"></div>
+      <div id="ctl-title"></div>
+    </div>
 
     <div id="seekrow">
-      <span id="time-now">0:00</span>
       <div id="seekbar" role="slider" tabindex="0" data-nav
            aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-        <div id="seekfill"></div>
+        <div id="seektrack">
+          <div id="seekbuf"></div>
+          <div id="seekfill"></div>
+        </div>
         <div id="seekknob"></div>
       </div>
-      <span id="time-total">0:00</span>
+      <div id="times">
+        <span id="time-now" class="tnum">0:00</span>
+        <span id="time-left" class="tnum">0:00</span>
+      </div>
     </div>
 
     <div id="buttons">
-      <button id="btn-back10" class="ctl" data-nav tabindex="0">Back 10s</button>
-      <button id="btn-play" class="ctl primary" data-nav tabindex="0">Play</button>
-      <button id="btn-fwd10" class="ctl" data-nav tabindex="0">Forward 30s</button>
-      <button id="btn-speed" class="ctl" data-nav tabindex="0">Speed 1.0&times;</button>
-      <button id="btn-subs" class="ctl" data-nav tabindex="0">Subtitles</button>
-      <button id="btn-audio" class="ctl" data-nav tabindex="0">Audio</button>
-      <button id="btn-full" class="ctl" data-nav tabindex="0">Fullscreen</button>
-      <button id="btn-close" class="ctl" data-nav tabindex="0">Close</button>
-    </div>
+      <div class="ctlgroup">
+        <button id="btn-back10" class="ctl skip" data-nav tabindex="0" type="button"
+                aria-label="Back 10 seconds">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M11 5.5 4.5 12 11 18.5M19.5 5.5 13 12l6.5 6.5"/>
+          </svg><span>10</span>
+        </button>
+        <button id="btn-play" class="ctl round primary" data-nav tabindex="0" type="button"
+                aria-label="Play">
+          <svg class="icon i-play" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M7.5 4.8v14.4L19 12z" fill="currentColor" stroke="none"/>
+          </svg>
+          <svg class="icon i-pause" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M7.4 4.8h3.4v14.4H7.4zM13.2 4.8h3.4v14.4h-3.4z" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
+        <button id="btn-fwd10" class="ctl skip" data-nav tabindex="0" type="button"
+                aria-label="Forward 30 seconds">
+          <span>30</span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M13 5.5 19.5 12 13 18.5M4.5 5.5 11 12l-6.5 6.5"/>
+          </svg>
+        </button>
+      </div>
 
-    <div id="panel" class="hidden"></div>
+      <button id="btn-next" class="ctl hidden" data-nav tabindex="0" type="button">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M6 5.2v13.6L15.5 12z" fill="currentColor" stroke="none"/>
+          <path d="M17.6 5.2h2.4v13.6h-2.4z" fill="currentColor" stroke="none"/>
+        </svg><span>Next episode</span>
+      </button>
+    </div>
   </div>
 </section>
 
