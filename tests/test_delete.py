@@ -509,6 +509,22 @@ class StaleSubtitleSweepCase(unittest.TestCase):
         self.lib.scan(resolve_online=False)
         self.assertTrue(stale.exists(), "an empty scan emptied the cache")
 
+    def test_a_track_a_live_title_lists_is_kept_whatever_it_is_named(self):
+        """The pipeline pulls subtitles out of the download, then hands the
+        list to the converted copy, so a live track's filename names a source
+        that has since been deleted. Going by the name alone swept those."""
+        self._episode()
+        self.lib.scan(resolve_online=False)
+        vid = next(iter(self.lib.all_items()))
+        inherited = self._cached("0123456789ab.emb0.vtt")
+        self.lib.put(vid, subtitles=[{"id": "emb0", "label": "ENG",
+                                      "language": "eng",
+                                      "file": inherited.name,
+                                      "origin": "embedded"}])
+        self.lib.scan(resolve_online=False)
+        self.assertTrue(inherited.exists(),
+                        "swept a subtitle the library still points at")
+
     def test_files_that_are_not_named_after_a_video_are_left_alone(self):
         self._episode()
         keepers = [self._cached(".incoming-whatever.vtt"),

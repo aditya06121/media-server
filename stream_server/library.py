@@ -346,13 +346,19 @@ class Library:
         return len(seen)
 
     def _sweep_subtitle_cache(self):
-        """Delete cached subtitles whose video is no longer in the index.
+        """Delete cached subtitles that no title in the index still lists.
 
-        A subtitle is named after the id of the video it belongs to, and that
-        id comes from the file's path, so relocating an episode into the
+        A subtitle is named after the id of the video it was taken from, and
+        that id comes from the file's path, so relocating an episode into the
         library folder gives it a new one and strands the old subtitle. The
         per-episode delete only knows about the tracks currently listed, so
         without this sweep the cache only ever grows.
+
+        What decides is the tracks the index actually points at, not the name
+        the file happens to carry: the pipeline extracts subtitles from the
+        source and then hands the list to the converted copy, so a live
+        track's filename routinely names a source that no longer exists.
+        Going by the prefix alone deleted those.
 
         Everything here is derived data: anything deleted by mistake is
         downloaded or extracted again on demand.
@@ -362,16 +368,26 @@ class Library:
             names = list(directory.iterdir())
         except OSError:
             return
-        live = set(self.index.snapshot().get("items") or {})
-        if not live:
+        items = self.index.snapshot().get("items") or {}
+        if not items:
             # An empty index is more likely a bad scan than an empty library,
             # and that is not a reason to throw the whole cache away.
             return
+        live = set(items)
+        claimed = set()
+        for record in items.values():
+            if not isinstance(record, dict):
+                continue
+            for track in record.get("subtitles") or []:
+                if isinstance(track, dict) and track.get("file"):
+                    claimed.add(str(track["file"]))
         removed = 0
         for entry in names:
             name = entry.name
             # Leave partial downloads alone: they belong to work in flight.
             if name.startswith(".") or not entry.is_file():
+                continue
+            if name in claimed:
                 continue
             vid = name.split(".", 1)[0]
             if not _VID_RE.match(vid) or vid in live:
