@@ -2,7 +2,7 @@ import {WebView} from '@amazon-devices/webview';
 import WebViewTurboModule from '@amazon-devices/webview/dist/spec/TurboModuleInterface';
 import * as React from 'react';
 import {useCallback, useEffect, useRef, useState} from 'react';
-import {View, StyleSheet} from 'react-native';
+import {AppState, View, StyleSheet} from 'react-native';
 import {
   useHideSplashScreenCallback,
   usePreventHideSplashScreen,
@@ -41,9 +41,20 @@ allowCleartext();
 
 const MAX_ATTEMPTS = 4;
 
+/* Coming back to the app does not reload the page: the system suspends the
+ * shell and resumes it with the WebView exactly as it was, so a new version
+ * of the interface on the server is never picked up just by opening the app
+ * again. Leaving for long enough that you have plainly stopped watching is
+ * taken as a good moment to start the page fresh; a glance at something else
+ * and straight back is not, because a reload mid-episode would lose the
+ * picture for no reason. */
+const RELOAD_AFTER_MS = 60 * 1000;
+
 export const App = () => {
   const webRef = useRef(null);
   const [attempt, setAttempt] = useState(0);
+  const [reloads, setReloads] = useState(0);
+  const leftAt = useRef(0);
 
   /* The splash screen stays up until the library page has actually painted,
    * so a slow first load from the Pi never shows an empty black screen. */
@@ -52,6 +63,26 @@ export const App = () => {
 
   useEffect(() => {
     allowCleartext();
+  }, []);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', nextState => {
+      if (nextState === 'active') {
+        const away = leftAt.current ? Date.now() - leftAt.current : 0;
+        leftAt.current = 0;
+        if (away > RELOAD_AFTER_MS) {
+          allowCleartext();
+          setReloads(previous => previous + 1);
+        }
+        return;
+      }
+      /* background or inactive: note when, so the next wake can tell a
+       * glance away from a proper break. */
+      if (!leftAt.current) {
+        leftAt.current = Date.now();
+      }
+    });
+    return () => subscription.remove();
   }, []);
 
   /* The WebView has no reload() method, so changing its key is how a second
@@ -66,7 +97,7 @@ export const App = () => {
   return (
     <View style={styles.container}>
       <WebView
-        key={'attempt-' + attempt}
+        key={'load-' + attempt + '-' + reloads}
         ref={webRef}
         style={styles.webview}
         /* Without this the remote's D-pad never reaches the page and the
