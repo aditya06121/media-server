@@ -20,7 +20,10 @@
     route: { name: 'home' },
     player: null,
     modal: false,
-    statusTimer: null
+    statusTimer: null,
+    /* Which player control owns the panel that is currently showing, so
+     * that pressing that control again closes it. */
+    panel: null
   };
 
   /* ---------------- helpers ---------------- */
@@ -1246,6 +1249,7 @@
     $('player').classList.add('hidden');
     $('player').setAttribute('aria-hidden', 'true');
     $('panel').classList.add('hidden');
+    state.panel = null;
     state.player = null;
   }
 
@@ -1336,7 +1340,27 @@
 
   function panelClose() {
     $('panel').classList.add('hidden');
+    state.panel = null;
     scheduleHide();
+  }
+
+  /* A control that opens a panel should also shut it. Pressing Subtitles
+   * twice is how anyone expects to change their mind, and on a remote there
+   * is no click-outside to fall back on.
+   *
+   * The owner is recorded before the panel opens rather than after, because
+   * the subtitles panel fetches before it draws and a second press during
+   * that wait has to count. Pressing a different control switches panels
+   * instead of closing, which is what "Subtitles, no, Audio" should do. */
+  function panelToggle(owner, open) {
+    return function () {
+      if (state.panel === owner) {
+        panelClose();
+        return;
+      }
+      state.panel = owner;
+      open();
+    };
   }
 
   function openSpeedPanel() {
@@ -1381,7 +1405,7 @@
     api('/api/subs/' + player.vid).then(function (data) {
       if (state.player !== player) { return; }
       player.subsData = data;
-      renderSubsPanel(data);
+      if (state.panel === 'subs') { renderSubsPanel(data); }
       if (data.pending) { pollSubs(player, 0); }
     }).catch(function (err) {
       toast('Could not load subtitles: ' + err.message);
@@ -1396,7 +1420,7 @@
       api('/api/subs/' + player.vid).then(function (data) {
         if (state.player !== player) { return; }
         player.subsData = data;
-        if (!$('panel').classList.contains('hidden')) {
+        if (state.panel === 'subs' && !$('panel').classList.contains('hidden')) {
           renderSubsPanel(data);
         }
         if (data.pending) { pollSubs(player, attempt + 1); }
@@ -1616,7 +1640,9 @@
       .then(function (result) {
         if (state.player !== player) { return; }
         player.subsData = result;
-        if (!$('panel').classList.contains('hidden')) { renderSubsPanel(result); }
+        if (state.panel === 'subs' && !$('panel').classList.contains('hidden')) {
+          renderSubsPanel(result);
+        }
         if (result.pending) { pollSubs(player, 0); }
         else if (!result.tracks.length) {
           toast('Nothing found for ' + body.language
@@ -1959,9 +1985,9 @@
     $('btn-play').addEventListener('click', togglePlay);
     $('btn-back10').addEventListener('click', function () { seekBy(-10); });
     $('btn-fwd10').addEventListener('click', function () { seekBy(30); });
-    $('btn-speed').addEventListener('click', openSpeedPanel);
-    $('btn-subs').addEventListener('click', openSubsPanel);
-    $('btn-audio').addEventListener('click', openAudioPanel);
+    $('btn-speed').addEventListener('click', panelToggle('speed', openSpeedPanel));
+    $('btn-subs').addEventListener('click', panelToggle('subs', openSubsPanel));
+    $('btn-audio').addEventListener('click', panelToggle('audio', openAudioPanel));
     $('btn-full').addEventListener('click', toggleFullscreen);
     $('btn-close').addEventListener('click', function () { history.back(); });
 
