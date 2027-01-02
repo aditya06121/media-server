@@ -296,6 +296,24 @@ class TestOnDemandService(unittest.TestCase):
         again = self.service.ensure(vid, wait=0.0)
         self.assertFalse(again["pending"])
 
+    def test_a_track_whose_file_has_gone_is_forgotten(self):
+        """A track is a pointer into a cache that gets swept, so it can
+        outlive its file. Left in place it is a subtitle option that serves
+        a 404, and it also convinces the service there is nothing to find."""
+        path, vid = self._add_video()
+        write_srt(path.with_suffix(".en.srt"))
+        first = self.service.ensure(vid, wait=20.0)
+        self.assertEqual(len(first["tracks"]), 1)
+
+        cached = Path(self.cfg.subtitle_dir) / first["tracks"][0]["file"]
+        cached.unlink()
+        path.with_suffix(".en.srt").unlink()
+
+        again = self.service.ensure(vid, wait=20.0)
+        self.assertEqual(again["tracks"], [],
+                         "a track with no file is still being offered")
+        self.assertEqual(self.lib.get(vid).get("subtitles"), [])
+
     def test_unknown_id_returns_none(self):
         self.assertIsNone(self.service.ensure("deadbeefcafe", wait=0.0))
 

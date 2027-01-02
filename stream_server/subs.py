@@ -389,6 +389,7 @@ class Service:
         record = self.lib.get(vid)
         if not record:
             return None
+        record = self._forget_missing(vid, record)
 
         if not allow_download:
             if not self._needs_work(record):
@@ -409,10 +410,33 @@ class Service:
         return self._result(record.get("subtitles") or [], record,
                             pending=not finished)
 
+    def _forget_missing(self, vid, record):
+        """Drop tracks whose cached file has gone.
+
+        A track is only a pointer into the cache, and the cache gets swept,
+        so a pointer can outlive what it points at - in the player that is a
+        subtitle option that serves a 404. Forgetting it also clears the way
+        for the usual "nothing here yet" path to go and find a replacement.
+        """
+        tracks = record.get("subtitles") or []
+        if not tracks:
+            return record
+        directory = Path(self.cfg.subtitle_dir)
+        kept = [t for t in tracks
+                if t.get("file") and (directory / str(t["file"])).is_file()]
+        if len(kept) == len(tracks):
+            return record
+        log.info("%d cached subtitle track(s) for %s have gone; forgetting them",
+                 len(tracks) - len(kept), vid)
+        self.lib.put(vid, subtitles=kept)
+        return self.lib.get(vid) or record
+
     def prefetch(self, vid):
         """Start local collection without waiting - used when a player opens."""
         record = self.lib.get(vid)
-        if not record or not self._needs_work(record):
+        if not record:
+            return False
+        if not self._needs_work(self._forget_missing(vid, record)):
             return False
         return self._start(vid, False, None, None) is not None
 
