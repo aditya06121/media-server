@@ -82,10 +82,46 @@
     return -1;
   }
 
+  /* Find the nearest ancestor that actually scrolls sideways, which on this
+   * page means a rail. */
+  function horizontalScroller(el) {
+    var node = el.parentNode;
+    while (node && node !== document.body && node.scrollWidth !== undefined) {
+      if (node.scrollWidth > node.clientWidth + 4) { return node; }
+      node = node.parentNode;
+    }
+    return null;
+  }
+
+  /* Bring `el` into view. The page scrolls vertically; a rail the element
+   * sits inside scrolls horizontally. Without the horizontal half, arrowing
+   * right along a rail walks focus straight off the edge of the screen and
+   * the viewer loses the cursor. */
   function scrollTo(el) {
     if (!el.getBoundingClientRect) { return; }
+
+    /* Sideways first: moving the rail changes the element's own rect, so the
+     * vertical check has to run on the settled position. */
+    var rail = horizontalScroller(el);
+    if (rail) {
+      var box = rail.getBoundingClientRect();
+      var item = el.getBoundingClientRect();
+      /* Park the focused tile at the rail's own inset rather than hard
+       * against the edge, so travel along a rail looks the same every
+       * press. */
+      var pad = 40;
+      if (global.getComputedStyle) {
+        pad = parseFloat(global.getComputedStyle(rail).paddingLeft) || pad;
+      }
+      if (item.left < box.left + pad) {
+        rail.scrollLeft -= (box.left + pad) - item.left;
+      } else if (item.right > box.right - pad) {
+        rail.scrollLeft += item.right - (box.right - pad);
+      }
+    }
+
     var rect = el.getBoundingClientRect();
-    var margin = 90;
+    var margin = 110;
     if (rect.top < margin) {
       global.scrollBy(0, rect.top - margin);
     } else if (rect.bottom > global.innerHeight - margin) {

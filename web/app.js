@@ -156,7 +156,7 @@
     return el('span', { cls: 'badge ' + status, text: STATUS_TEXT[status] || status });
   }
 
-  /* ---------------- tiles ---------------- */
+  /* ---------------- tiles and rails ---------------- */
 
   function artBox(item, title, progressPercent) {
     var kids = [
@@ -187,14 +187,164 @@
     return node;
   }
 
-  function grid(children) {
-    return el('div', { cls: 'grid' }, children);
+  /* Horizontal rails, vertical sections: left and right travel inside a
+   * category and up and down jump between them, which is far fewer presses
+   * on a D-pad than a reflowing grid. */
+  function rail(children) {
+    return el('div', { cls: 'rail' }, children);
   }
 
-  function rowHead(title, count) {
-    return el('div', { cls: 'rowhead' }, [
-      el('h2', { text: title }),
-      count === undefined ? null : el('span', { cls: 'count', text: String(count) })
+  function band(children) {
+    return el('div', { cls: 'band' }, children);
+  }
+
+  function grid(children) {
+    return band([el('div', { cls: 'grid' }, children)]);
+  }
+
+  function rowHead(title) {
+    return el('div', { cls: 'rowhead band' }, [el('h2', { text: title })]);
+  }
+
+  function pill(label, opts) {
+    opts = opts || {};
+    return el('button', {
+      cls: 'pill' + (opts.go ? ' go' : ''),
+      'data-nav': '', tabindex: '0', type: 'button', text: label,
+      on: { click: opts.onClick }
+    });
+  }
+
+  /* ---------------- library lookups ---------------- */
+
+  function continueEntries() {
+    return (state.lib && state.lib['continue']) || [];
+  }
+
+  /* vid -> how far through it you are, for the hairline under episode rows. */
+  function progressByVid() {
+    var map = {};
+    var list = continueEntries();
+    for (var i = 0; i < list.length; i++) { map[list[i].vid] = list[i]; }
+    return map;
+  }
+
+  function seriesByTitle(title) {
+    var list = (state.lib && state.lib.series) || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].title === title) { return list[i]; }
+    }
+    return null;
+  }
+
+  function playable(episode) {
+    return episode.status === 'ready' || episode.status === 'may_not_play';
+  }
+
+  /* A flat list of every episode in broadcast order, which is what "what
+   * comes after this one" needs. */
+  function flatEpisodes(series) {
+    var out = [];
+    for (var i = 0; i < series.seasons.length; i++) {
+      var season = series.seasons[i];
+      for (var j = 0; j < season.episodes.length; j++) {
+        out.push({ season: season.season, episode: season.episodes[j] });
+      }
+    }
+    return out;
+  }
+
+  function findEpisode(series, vid) {
+    var all = flatEpisodes(series);
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].episode.vid === vid) { return all[i]; }
+    }
+    return null;
+  }
+
+  function episodesAfter(series, vid, count) {
+    var all = flatEpisodes(series);
+    var start = -1;
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].episode.vid === vid) { start = i; break; }
+    }
+    if (start === -1) { return []; }
+    var out = [];
+    for (var j = start + 1; j < all.length && out.length < count; j++) {
+      if (playable(all[j].episode)) { out.push(all[j]); }
+    }
+    return out;
+  }
+
+  function firstPlayable(series) {
+    var all = flatEpisodes(series);
+    for (var i = 0; i < all.length; i++) {
+      if (playable(all[i].episode)) { return all[i]; }
+    }
+    return all.length ? all[0] : null;
+  }
+
+  function epTag(seasonNumber, episode) {
+    var s = 'S' + (seasonNumber < 10 ? '0' : '') + seasonNumber;
+    var n = episode.episode === null || episode.episode === undefined
+      ? '?' : episode.episode;
+    var e = 'E' + (n !== '?' && n < 10 ? '0' : '') + n;
+    return s + e + (episode.episode_end ? '-' + episode.episode_end : '');
+  }
+
+  function epName(episode) {
+    return episode.episode_title
+      || ('Episode ' + (episode.episode === null ? '?' : episode.episode));
+  }
+
+  function runtime(seconds) {
+    var mins = Math.round(Math.max(0, seconds || 0) / 60);
+    if (!mins) { return ''; }
+    if (mins < 60) { return mins + ' min'; }
+    var h = Math.floor(mins / 60);
+    var m = mins % 60;
+    return h + ' hr' + (m ? ' ' + m + ' min' : '');
+  }
+
+  function minutesLeft(seconds) {
+    var remaining = Math.max(0, Math.round(seconds));
+    if (remaining < 60) { return 'Under a minute left'; }
+    return Math.round(remaining / 60) + ' min left';
+  }
+
+  /* ---------------- hero ----------------
+   * The poster is the only art the metadata APIs give us, so it does double
+   * duty: a blurred, scrimmed copy becomes the backdrop and the crisp copy
+   * sits in front of it. Both are <img> elements rather than a CSS
+   * background-image, so a filename can never escape into a style
+   * attribute. */
+  function hero(opts) {
+    var art = posterURL(opts.item, opts.title);
+    var text = [el('h1', { cls: 'hero-title', text: opts.title })];
+
+    if (opts.where) { text.push(el('div', { cls: 'hero-where', text: opts.where })); }
+    if (opts.episode) { text.push(el('div', { cls: 'hero-ep', text: opts.episode })); }
+    if (opts.blurb) { text.push(el('p', { cls: 'hero-blurb', text: opts.blurb })); }
+
+    if (opts.percent > 0) {
+      text.push(el('div', { cls: 'hero-progress' }, [
+        el('div', { cls: 'hero-bar' }, [
+          el('span', { style: 'width:' + Math.min(100, Math.round(opts.percent)) + '%' })
+        ]),
+        opts.left ? el('div', { cls: 'hero-left', text: opts.left }) : null
+      ]));
+    }
+    if (opts.actions && opts.actions.length) {
+      text.push(el('div', { cls: 'hero-acts' }, opts.actions));
+    }
+
+    return el('section', { cls: 'hero' }, [
+      el('div', { cls: 'hero-back' }, [el('img', { src: art, alt: '' })]),
+      el('div', { cls: 'hero-scrim' }),
+      el('div', { cls: 'hero-inner' }, [
+        el('div', { cls: 'hero-art' }, [el('img', { src: art, alt: '' })]),
+        el('div', { cls: 'hero-text' }, text)
+      ])
     ]);
   }
 
@@ -225,7 +375,7 @@
     return tile(series, {
       title: series.title,
       sub: series.season_count + (series.season_count === 1 ? ' season' : ' seasons')
-        + ' \u00b7 ' + series.episode_count + ' ep',
+        + ', ' + series.episode_count + ' episodes',
       onClick: function () { location.hash = '#/series/' + encodeURIComponent(series.key); }
     });
   }
@@ -238,52 +388,156 @@
     });
   }
 
+  function unsortedTile(item) {
+    return tile(item, {
+      title: item.title || item.filename,
+      sub: 'Name it or play it',
+      onClick: function () { location.hash = '#/fix/' + item.vid; }
+    });
+  }
+
+  function episodeCard(seasonNumber, episode, percent) {
+    return el('button', {
+      cls: 'epcard', 'data-nav': '', tabindex: '0', type: 'button',
+      'aria-label': epTag(seasonNumber, episode) + ' ' + epName(episode),
+      on: { click: function () { location.hash = '#/play/' + episode.vid; } }
+    }, [
+      el('div', { cls: 'num', text: 'Season ' + seasonNumber + ', Episode '
+        + (episode.episode === null ? '?' : episode.episode) }),
+      el('div', { cls: 'name', text: epName(episode) }),
+      badge(episode.status),
+      el('div', { cls: 'dur', text: episode.duration
+        ? (percent > 0 ? minutesLeft(episode.duration * (1 - percent / 100))
+                       : runtime(episode.duration))
+        : '' })
+    ]);
+  }
+
+  /* The home screen is built around carrying on, not browsing: with a
+   * library this size the hero is the episode you are part-way through, and
+   * the first thing the remote lands on is the button that resumes it. */
   function renderHome() {
     setTab('home');
     document.title = 'Library';
     var lib = state.lib;
     var nodes = [];
+    var resuming = continueEntries().length ? continueEntries()[0] : null;
+    var heroShow = null;
 
-    if (lib['continue'] && lib['continue'].length) {
-      nodes.push(rowHead('Continue watching', lib['continue'].length));
-      nodes.push(grid(lib['continue'].map(function (entry) {
+    if (resuming) {
+      var show = resuming.kind === 'series' ? seriesByTitle(resuming.title) : null;
+      var found = show ? findEpisode(show, resuming.vid) : null;
+      var acts = [pill('Resume', {
+        go: true,
+        onClick: function () { location.hash = '#/play/' + resuming.vid; }
+      })];
+      if (show) {
+        acts.push(pill('All episodes', {
+          onClick: function () {
+            location.hash = '#/series/' + encodeURIComponent(show.key);
+          }
+        }));
+      }
+      nodes.push(hero({
+        item: resuming,
+        title: resuming.title,
+        where: found
+          ? 'Season ' + found.season + ', Episode '
+            + (found.episode.episode === null ? '?' : found.episode.episode)
+          : resuming.subtitle || '',
+        episode: found ? epName(found.episode) : '',
+        blurb: show ? show.overview : '',
+        percent: resuming.percent,
+        left: minutesLeft((resuming.duration || 0) - (resuming.position || 0)),
+        actions: acts
+      }));
+      heroShow = show;
+
+      /* What follows the episode you stopped on is the most useful thing on
+       * this screen, so it sits directly under the hero. */
+      if (show) {
+        var upcoming = episodesAfter(show, resuming.vid, 12);
+        if (upcoming.length) {
+          nodes.push(rowHead('Next up'));
+          nodes.push(rail(upcoming.map(function (entry) {
+            return episodeCard(entry.season, entry.episode, 0);
+          })));
+        }
+      }
+    } else if (lib.series.length || lib.movies.length) {
+      var featured = lib.series.length ? lib.series[0] : lib.movies[0];
+      var start = lib.series.length ? firstPlayable(featured) : null;
+      var openings = [];
+      if (start) {
+        openings.push(pill('Play', {
+          go: true,
+          onClick: function () { location.hash = '#/play/' + start.episode.vid; }
+        }));
+        openings.push(pill('All episodes', {
+          onClick: function () {
+            location.hash = '#/series/' + encodeURIComponent(featured.key);
+          }
+        }));
+      } else {
+        openings.push(pill('Play', {
+          go: true,
+          onClick: function () { location.hash = '#/play/' + featured.vid; }
+        }));
+      }
+      nodes.push(hero({
+        item: featured,
+        title: featured.title,
+        where: lib.series.length
+          ? featured.season_count
+            + (featured.season_count === 1 ? ' season, ' : ' seasons, ')
+            + featured.episode_count + ' episodes'
+          : (featured.year ? String(featured.year) : ''),
+        episode: start ? epName(start.episode) : '',
+        blurb: featured.overview,
+        actions: openings
+      }));
+      heroShow = lib.series.length ? featured : null;
+    }
+
+    /* A rail holding one tile of the thing already filling the hero is just
+     * the hero again, so each of these appears only when it adds something. */
+    var resting = continueEntries().filter(function (entry) {
+      return !resuming || entry.vid !== resuming.vid;
+    });
+    if (resting.length) {
+      nodes.push(rowHead('Continue watching'));
+      nodes.push(rail(resting.map(function (entry) {
         return tile(entry, {
           title: entry.title,
-          sub: (entry.subtitle ? entry.subtitle + ' \u00b7 ' : '')
-            + fmtTime(entry.position) + ' / ' + fmtTime(entry.duration),
+          sub: entry.subtitle || '',
           percent: entry.percent,
           onClick: function () { location.hash = '#/play/' + entry.vid; }
         });
       })));
     }
 
-    if (lib.series.length) {
-      nodes.push(rowHead('Series', lib.series.length));
-      nodes.push(grid(lib.series.slice(0, 24).map(seriesTile)));
+    var otherSeries = lib.series.filter(function (s) { return s !== heroShow; });
+    if (otherSeries.length) {
+      nodes.push(rowHead(heroShow ? 'More series' : 'Series'));
+      nodes.push(rail(otherSeries.slice(0, 24).map(seriesTile)));
     }
     if (lib.movies.length) {
-      nodes.push(rowHead('Movies', lib.movies.length));
-      nodes.push(grid(lib.movies.slice(0, 24).map(movieTile)));
+      nodes.push(rowHead('Movies'));
+      nodes.push(rail(lib.movies.slice(0, 24).map(movieTile)));
     }
     if (lib.unsorted.length) {
-      nodes.push(rowHead('Needs a name', lib.unsorted.length));
-      nodes.push(grid(lib.unsorted.slice(0, 12).map(unsortedTile)));
+      nodes.push(rowHead('Needs a name'));
+      nodes.push(rail(lib.unsorted.slice(0, 12).map(unsortedTile)));
     }
+
     if (!nodes.length) {
-      nodes.push(el('div', {
+      nodes.push(band([el('div', {
         cls: 'empty',
-        text: 'Nothing in the library yet. Finished downloads are picked up automatically.'
-      }));
+        text: 'Nothing here yet. Finished downloads are picked up'
+            + ' automatically and appear on this screen.'
+      })]));
     }
     setView(nodes);
-  }
-
-  function unsortedTile(item) {
-    return tile(item, {
-      title: item.title || item.filename,
-      sub: 'Tap to name or play',
-      onClick: function () { location.hash = '#/fix/' + item.vid; }
-    });
   }
 
   function renderAll(kind) {
@@ -292,27 +546,27 @@
     var nodes = [];
     if (kind === 'series') {
       document.title = 'Series';
-      nodes.push(rowHead('Series', lib.series.length));
+      nodes.push(rowHead('Series'));
       nodes.push(lib.series.length
         ? grid(lib.series.map(seriesTile))
-        : el('div', { cls: 'empty', text: 'No series yet.' }));
+        : band([el('div', { cls: 'empty', text: 'No series yet.' })]));
     } else if (kind === 'movies') {
       document.title = 'Movies';
-      nodes.push(rowHead('Movies', lib.movies.length));
+      nodes.push(rowHead('Movies'));
       nodes.push(lib.movies.length
         ? grid(lib.movies.map(movieTile))
-        : el('div', { cls: 'empty', text: 'No movies yet.' }));
+        : band([el('div', { cls: 'empty', text: 'No movies yet.' })]));
     } else {
       document.title = 'Unsorted';
-      nodes.push(rowHead('Needs a name', lib.unsorted.length));
-      nodes.push(el('div', {
+      nodes.push(rowHead('Needs a name'));
+      nodes.push(band([el('div', {
         cls: 'hintlist',
         text: 'These files could not be named from their filename or folder. '
             + 'Open one to search for the right title, or just play it.'
-      }));
+      })]));
       nodes.push(lib.unsorted.length
         ? grid(lib.unsorted.map(unsortedTile))
-        : el('div', { cls: 'empty', text: 'Everything has a name.' }));
+        : band([el('div', { cls: 'empty', text: 'Everything has a name.' })]));
     }
     setView(nodes);
   }
@@ -422,8 +676,9 @@
     if (!series) { location.hash = '#/series'; return; }
     document.title = series.title;
 
+    var seen = progressByVid();
     var seasonIndex = 0;
-    var listHost = el('div', {});
+    var listHost = el('div', { cls: 'band' });
 
     function drawSeason() {
       while (listHost.firstChild) { listHost.removeChild(listHost.firstChild); }
@@ -431,21 +686,30 @@
       if (!season) { return; }
       for (var i = 0; i < season.episodes.length; i++) {
         (function (episode) {
-          var label = episode.episode_title
-            || ('Episode ' + (episode.episode === null ? '?' : episode.episode));
-          var tag = 'S' + (season.season < 10 ? '0' : '') + season.season
-            + 'E' + (episode.episode < 10 ? '0' : '') + episode.episode
-            + (episode.episode_end ? '-' + episode.episode_end : '');
-          var row = el('div', { cls: 'eprow' }, [
-            el('button', {
-              cls: 'epitem', 'data-nav': '', tabindex: '0', type: 'button',
-              on: { click: function () { location.hash = '#/play/' + episode.vid; } }
-            }, [
-              el('span', { cls: 'num', text: tag }),
-              el('span', { cls: 'name', text: label }),
-              badge(episode.status),
-              el('span', { cls: 'dur', text: episode.duration ? fmtTime(episode.duration) : '' })
-            ]),
+          var tag = epTag(season.season, episode);
+          var progress = seen[episode.vid];
+          var item = el('button', {
+            cls: 'epitem', 'data-nav': '', tabindex: '0', type: 'button',
+            on: { click: function () { location.hash = '#/play/' + episode.vid; } }
+          }, [
+            el('span', { cls: 'num', text: tag }),
+            el('span', { cls: 'name', text: epName(episode) }),
+            badge(episode.status),
+            el('span', {
+              cls: 'dur',
+              text: progress && episode.duration
+                ? minutesLeft(episode.duration - progress.position)
+                : (episode.duration ? runtime(episode.duration) : '')
+            }),
+            progress && progress.percent > 0
+              ? el('span', { cls: 'seen' }, [
+                  el('span', { style: 'width:' + Math.min(100, Math.round(progress.percent)) + '%' })
+                ])
+              : null
+          ]);
+
+          listHost.appendChild(el('div', { cls: 'eprow' }, [
+            item,
             el('button', {
               cls: 'btn del', 'data-nav': '', tabindex: '0', type: 'button',
               text: 'Delete', title: 'Delete ' + tag,
@@ -455,15 +719,14 @@
                 }
               }
             })
-          ]);
-          listHost.appendChild(row);
+          ]));
         }(season.episodes[i]));
       }
     }
 
     var seasonButtons = series.seasons.map(function (season, index) {
       return el('button', {
-        cls: 'btn' + (index === 0 ? ' active' : ''),
+        cls: 'season' + (index === 0 ? ' active' : ''),
         'data-nav': '', tabindex: '0', type: 'button',
         text: 'Season ' + season.season,
         on: {
@@ -484,7 +747,7 @@
 
     /* Kept out of the season bar's own row so that arrowing along the seasons
      * never lands on a delete button by accident. */
-    var dangerRow = el('div', { cls: 'dangerrow' }, [
+    var dangerRow = el('div', { cls: 'dangerrow band' }, [
       el('button', {
         cls: 'btn del', 'data-nav': '', tabindex: '0', type: 'button',
         text: 'Delete this season',
@@ -501,25 +764,46 @@
       })
     ]);
 
+    /* Whichever episode of this series you are furthest into is what the
+     * hero offers, so the page opens on the same one press that home does. */
+    var inProgress = null;
+    var entries = continueEntries();
+    for (var e = 0; e < entries.length && !inProgress; e++) {
+      if (findEpisode(series, entries[e].vid)) { inProgress = entries[e]; }
+    }
+    var resumeAt = inProgress ? findEpisode(series, inProgress.vid) : firstPlayable(series);
+
+    var heroActions = [];
+    if (resumeAt) {
+      heroActions.push(pill(inProgress ? 'Resume' : 'Play', {
+        go: true,
+        onClick: function () { location.hash = '#/play/' + resumeAt.episode.vid; }
+      }));
+    }
+    heroActions.push(pill('Back', {
+      onClick: function () { location.hash = '#/'; }
+    }));
+
     setView([
-      el('div', { cls: 'detail' }, [
-        el('div', { cls: 'poster' }, [
-          el('img', { src: posterURL(series, series.title), alt: '' })
-        ]),
-        el('div', { cls: 'meta' }, [
-          el('h2', { text: series.title }),
-          el('div', {
-            cls: 'sub',
-            text: [
-              series.year ? String(series.year) : '',
-              series.season_count + (series.season_count === 1 ? ' season' : ' seasons'),
-              series.episode_count + ' episodes'
-            ].filter(Boolean).join(' \u00b7 ')
-          }),
-          series.overview ? el('p', { cls: 'overview', text: series.overview }) : null
-        ])
-      ]),
-      el('div', { cls: 'seasonbar' }, seasonButtons),
+      hero({
+        item: series,
+        title: series.title,
+        where: [
+          series.year ? String(series.year) : '',
+          series.season_count + (series.season_count === 1 ? ' season' : ' seasons'),
+          series.episode_count + ' episodes'
+        ].filter(Boolean).join(', '),
+        episode: resumeAt
+          ? epTag(resumeAt.season, resumeAt.episode) + '\u00a0\u00a0\u00a0' + epName(resumeAt.episode)
+          : '',
+        blurb: series.overview,
+        percent: inProgress ? inProgress.percent : 0,
+        left: inProgress
+          ? minutesLeft((inProgress.duration || 0) - (inProgress.position || 0))
+          : '',
+        actions: heroActions
+      }),
+      el('div', { cls: 'seasonbar band' }, seasonButtons),
       listHost,
       dangerRow
     ]);
@@ -609,8 +893,8 @@
 
       setView([
         rowHead('Name this file'),
-        el('div', { cls: 'hintlist' }, candidates),
-        el('div', { cls: 'fixform' }, [
+        band([el('div', { cls: 'hintlist' }, candidates)]),
+        band([el('div', { cls: 'fixform' }, [
           el('label', { text: 'Type' }), kindSelect,
           el('label', { text: 'Title' }), titleInput,
           el('div', { cls: 'row' }, [
@@ -638,10 +922,12 @@
             })
           ]),
           resultsHost
-        ])
+        ])])
       ]);
     }).catch(function (err) {
-      setView([el('div', { cls: 'empty', text: 'Could not load this file: ' + err.message })]);
+      setView([band([el('div', {
+        cls: 'empty', text: 'Could not load this file: ' + err.message
+      })])]);
     });
   }
 
@@ -693,9 +979,9 @@
       document.title = item.title || 'Playing';
       var heading = item.title || item.filename;
       if (item.kind === 'series' && item.episode !== null && item.episode !== undefined) {
-        heading += '  \u00b7  S' + (item.season < 10 ? '0' : '') + item.season
+        heading += '\u00a0\u00a0\u00a0S' + (item.season < 10 ? '0' : '') + item.season
           + 'E' + (item.episode < 10 ? '0' : '') + item.episode;
-        if (item.episode_title) { heading += ' \u00b7 ' + item.episode_title; }
+        if (item.episode_title) { heading += '\u00a0\u00a0\u00a0' + item.episode_title; }
       }
       $('ctl-title').textContent = heading;
 
@@ -810,7 +1096,7 @@
     var parts = [];
     if (tag) { parts.push(tag); }
     if (next.episode_title) { parts.push(next.episode_title); }
-    return parts.length ? parts.join('  \u00b7  ') : (next.title || 'Next episode');
+    return parts.length ? parts.join('\u00a0\u00a0\u00a0') : (next.title || 'Next episode');
   }
 
   function hideUpNext(player) {
@@ -861,7 +1147,7 @@
     /* Never start something known not to play on its own: that looks like a
      * crash rather than a choice.  Offer it instead. */
     if (!counting || !playable) {
-      label.textContent = playable ? 'Up next' : 'Up next \u00b7 may not play';
+      label.textContent = playable ? 'Up next' : 'Up next, may not play';
       return;
     }
 
@@ -1620,7 +1906,7 @@
     if (route.name !== 'play' && state.player) { closePlayer(); }
 
     if (!state.lib && route.name !== 'play' && route.name !== 'fix') {
-      setView([el('div', { cls: 'empty', text: 'Loading\u2026' })], false);
+      setView([band([el('div', { cls: 'empty', text: 'Loading\u2026' })])], false);
       return;
     }
 
@@ -1637,7 +1923,9 @@
       if (state.route.name !== 'play') { render(); }
       return data;
     }).catch(function (err) {
-      setView([el('div', { cls: 'empty', text: 'Cannot reach the server: ' + err.message })], false);
+      setView([band([el('div', {
+        cls: 'empty', text: 'Cannot reach the server: ' + err.message
+      })])], false);
     });
   }
 

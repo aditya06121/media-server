@@ -8,3 +8,9 @@ config.ini
 venv/
 /tests/_work/
 *.corrupt.*
+
+# Fire TV (Vega) app shell
+firetv/node_modules/
+firetv/dist/
+firetv/build/
+firetv/buildinfo.json
