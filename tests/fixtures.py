@@ -28,6 +28,8 @@ def write_config(root, **overrides):
     parser["processing"]["min_free_bytes"] = "0"
     parser["processing"]["size_headroom"] = "1.0"
     parser["metadata"]["posters"] = "false"
+    # Keep the real machine's key file out of the tests.
+    parser["metadata"]["tmdb_api_key_file"] = str(root / "tmdb-key")
     parser["metadata"]["subliminal"] = "off"
     parser["qbittorrent"]["enabled"] = "false"
     parser["server"]["port"] = "0"

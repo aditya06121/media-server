@@ -172,7 +172,8 @@ version). The settings worth knowing:
 | `processing.size_headroom` | 1.15 | Free space needed = source × this + the floor |
 | `processing.flag_codecs` | hevc, av1, … | Remuxed and served, but labelled "may not play" |
 | `processing.quiet_seconds` | 120 | A file must be untouched this long first |
-| `metadata.tmdb_api_key` | empty | Needed for movie posters; series need no key |
+| `metadata.tmdb_api_key` | empty | Movie posters. Prefer the key file below |
+| `metadata.tmdb_api_key_file` | `~/.tmdb-key` | Where the key is read from; outside the checkout, so it survives a pull |
 | `metadata.subtitle_language` | `en` | Default download language, IETF code |
 | `metadata.subtitle_languages` | en, hi, es… | Languages offered in the player menu |
 | `metadata.subtitle_providers` | empty | Restrict which subtitle sites are searched |

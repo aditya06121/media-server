@@ -101,6 +101,12 @@ class Resolver:
             return cached
         if not self.enabled:
             return None
+        if kind == "movie" and not self.cfg.tmdb_api_key:
+            # Nothing was asked, so nothing was answered. Recording this as a
+            # miss would look identical to "searched and found nothing" and
+            # hold the title back for the whole cooldown after a key arrives,
+            # which is exactly when somebody is waiting to see it work.
+            return None
 
         candidates = [title] + [a for a in alts if a]
         try:

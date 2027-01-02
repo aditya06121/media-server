@@ -53,6 +53,7 @@ DEFAULTS = {
     "metadata": {
         "posters": "true",
         "tmdb_api_key": "",
+        "tmdb_api_key_file": "~/.tmdb-key",
         "subliminal": "auto",
         "subtitle_language": "en",
         "subtitle_languages": "en, hi, es, fr, de, pt-BR",
@@ -126,7 +127,10 @@ class Config:
 
         # [metadata]
         self.posters = self._bool("metadata", "posters")
-        self.tmdb_api_key = self._str("metadata", "tmdb_api_key").strip()
+        self._tmdb_api_key_inline = self._str("metadata", "tmdb_api_key").strip()
+        self.tmdb_api_key_file = Path(
+            os.path.expanduser(self._str("metadata", "tmdb_api_key_file"))
+        )
         self.subliminal_mode = self._str("metadata", "subliminal").strip().lower()
         self.subtitle_language = self._str("metadata", "subtitle_language").strip() or "en"
         self.subtitle_languages = self._list("metadata", "subtitle_languages")
@@ -185,6 +189,26 @@ class Config:
             self.variant_dir,
         ):
             d.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def tmdb_api_key(self) -> str:
+        """The TMDB key, from its own file unless the ini names one inline.
+
+        A key is a credential, so its default home is a file outside the
+        checkout, the same arrangement as the qBittorrent password. That
+        keeps it out of git, and - the point of it - means it survives a
+        pull, a re-clone or a rerun of install.sh: written once, never
+        configured again.
+
+        Read at call time, so dropping the file in needs no restart, and
+        never logged.
+        """
+        if self._tmdb_api_key_inline:
+            return self._tmdb_api_key_inline
+        try:
+            return self.tmdb_api_key_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
 
     def read_qbt_password(self) -> str:
         """Read the password at call time.  Never cached, never logged."""
