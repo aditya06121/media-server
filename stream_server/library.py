@@ -42,6 +42,11 @@ _NFO_EPISODE_RE = re.compile(r"<episode>\s*(\d{1,4})\s*</episode>", re.I)
 MAX_NFO_BYTES = 256 * 1024
 
 
+# A video id is the first 12 hex characters of a sha1; nothing else in the
+# subtitle cache is named that way.
+_VID_RE = re.compile(r"^[0-9a-f]{12}$")
+
+
 def make_vid(root_label, rel_path):
     digest = hashlib.sha1(f"{root_label}:{rel_path}".encode("utf-8")).hexdigest()
     return digest[:12]
@@ -336,7 +341,48 @@ class Library:
                 data["items"].pop(vid, None)
             data["scanned"] = time.time()
         self.index.flush(force=True)
+        self._sweep_subtitle_cache()
         return len(seen)
+
+    def _sweep_subtitle_cache(self):
+        """Delete cached subtitles whose video is no longer in the index.
+
+        A subtitle is named after the id of the video it belongs to, and that
+        id comes from the file's path, so relocating an episode into the
+        library folder gives it a new one and strands the old subtitle. The
+        per-episode delete only knows about the tracks currently listed, so
+        without this sweep the cache only ever grows.
+
+        Everything here is derived data: anything deleted by mistake is
+        downloaded or extracted again on demand.
+        """
+        directory = Path(self.cfg.subtitle_dir)
+        try:
+            names = list(directory.iterdir())
+        except OSError:
+            return
+        live = set(self.index.snapshot().get("items") or {})
+        if not live:
+            # An empty index is more likely a bad scan than an empty library,
+            # and that is not a reason to throw the whole cache away.
+            return
+        removed = 0
+        for entry in names:
+            name = entry.name
+            # Leave partial downloads alone: they belong to work in flight.
+            if name.startswith(".") or not entry.is_file():
+                continue
+            vid = name.split(".", 1)[0]
+            if not _VID_RE.match(vid) or vid in live:
+                continue
+            try:
+                entry.unlink()
+            except OSError as exc:
+                log.info("could not sweep stale subtitle %s: %s", name, exc)
+                continue
+            removed += 1
+        if removed:
+            log.info("swept %d stale subtitle file(s)", removed)
 
     def vid_for(self, path):
         """The id a scan would give this path, or None if it is outside.

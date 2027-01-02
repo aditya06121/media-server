@@ -53,9 +53,19 @@ _MARKER_GROUPS = [
     r"|dts[\s._-]?hd(?:[\s._-]?ma)?|dts[\s._-]?x|dts|truehd|atmos"
     r"|aac(?:[\s._-]?2[\s._-]?0)?|flac|opus|mp3"
     r"|2[\s._-]?0ch|5[\s._-]?1ch|7[\s._-]?1ch",
+    # language of the dub or the subs: only ever stripped when the language
+    # is followed by dub/sub/audio, so "The English Patient" keeps its name
+    # while "Your.Name.2016.English.Dub" does not become "Your Name English
+    # Dub".
+    r"(?:english|japanese|hindi|tamil|telugu|korean|chinese|mandarin"
+    r"|cantonese|spanish|french|german|italian|portuguese|russian|arabic"
+    r"|thai|turkish|polish|dutch|swedish|danish|norwegian|finnish"
+    r"|indonesian|vietnamese|malay|bengali|marathi|punjabi|kannada"
+    r"|malayalam|urdu|latino|castellano)"
+    r"[\s._-]?(?:dub(?:bed)?|sub(?:bed|s)?|audio)",
     # edition / flags
     r"repack|proper|internal|limited|unrated|uncut|extended|remastered"
-    r"|theatrical|directors?[\s._-]?cut|final[\s._-]?cut|dubbed|subbed"
+    r"|theatrical|directors?[\s._-]?cut|final[\s._-]?cut|dub(?:bed)?|subbed"
     r"|multi|dual[\s._-]?audio|retail|readnfo|hc|korsub",
     # streaming services
     r"amzn|nflx|dsnp|atvp|hulu|pcok|hmax|stan|crav|itunes|crunchyroll|cr",

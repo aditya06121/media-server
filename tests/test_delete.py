@@ -460,3 +460,60 @@ class TestNextEpisode(DeleteCase):
         visible = [r["vid"] for r in self.lib.visible_items().values()]
         self.assertIn(nxt["vid"], visible,
                       "advance landed on a copy the grid does not show")
+
+
+class StaleSubtitleSweepCase(unittest.TestCase):
+    """The subtitle cache is named after video ids, and a video's id changes
+    when the pipeline relocates it. Without a sweep the old file is stranded
+    and the cache only ever grows."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="ss-sweep-"))
+        self.cfg = write_config(self.root)
+        self.lib = Library(self.cfg, resolver=None)
+        Path(self.cfg.subtitle_dir).mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _cached(self, name):
+        path = Path(self.cfg.subtitle_dir) / name
+        path.write_text("WEBVTT\n\n")
+        return path
+
+    def _episode(self, name="Show - S01E01.mp4"):
+        """A real file under the library root, so a scan indexes it."""
+        path = self.cfg.library_root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * 2048)
+        return path
+
+    def test_a_subtitle_whose_video_is_gone_is_swept(self):
+        self._episode()
+        stale = self._cached("0123456789ab.dl1.vtt")
+        self.lib.scan(resolve_online=False)
+        self.assertFalse(stale.exists(), "stale subtitle survived the scan")
+
+    def test_a_subtitle_for_a_video_still_there_is_kept(self):
+        self._episode()
+        self.lib.scan(resolve_online=False)
+        vid = next(iter(self.lib.all_items()))
+        keeper = self._cached(f"{vid}.emb0.vtt")
+        self.lib.scan(resolve_online=False)
+        self.assertTrue(keeper.exists(), "a live episode lost its subtitle")
+
+    def test_an_empty_index_sweeps_nothing(self):
+        """A scan that found no files is far more likely to be a bad mount
+        than an empty library, and is no reason to bin the whole cache."""
+        stale = self._cached("0123456789ab.dl1.vtt")
+        self.lib.scan(resolve_online=False)
+        self.assertTrue(stale.exists(), "an empty scan emptied the cache")
+
+    def test_files_that_are_not_named_after_a_video_are_left_alone(self):
+        self._episode()
+        keepers = [self._cached(".incoming-whatever.vtt"),
+                   self._cached("notes.txt"),
+                   self._cached("short.vtt")]
+        self.lib.scan(resolve_online=False)
+        for path in keepers:
+            self.assertTrue(path.exists(), f"{path.name} should not be swept")

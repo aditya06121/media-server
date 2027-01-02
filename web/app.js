@@ -328,7 +328,11 @@
    * attribute. */
   function hero(opts) {
     var art = posterURL(opts.item, opts.title);
-    var text = [el('h1', { cls: 'hero-title', text: opts.title })];
+    var text = [];
+    /* Says what the billboard is, so the show filling the home screen reads
+     * as the thing being carried on rather than as the name of the page. */
+    if (opts.lead) { text.push(el('div', { cls: 'hero-lead', text: opts.lead })); }
+    text.push(el('h1', { cls: 'hero-title', text: opts.title }));
 
     if (opts.where) { text.push(el('div', { cls: 'hero-where', text: opts.where })); }
     if (opts.episode) { text.push(el('div', { cls: 'hero-ep', text: opts.episode })); }
@@ -448,6 +452,7 @@
       }
       nodes.push(hero({
         item: resuming,
+        lead: 'Continue watching',
         title: resuming.title,
         where: found
           ? 'Season ' + found.season + ', Episode '
@@ -494,6 +499,7 @@
       }
       nodes.push(hero({
         item: featured,
+        lead: lib.series.length ? 'Start watching' : 'In your library',
         title: featured.title,
         where: lib.series.length
           ? featured.season_count
@@ -961,6 +967,7 @@
       pendingDelay: null,
       subsData: null,
       subsPoll: null,
+      subsSearch: null,
       next: null,
       subOffsetMs: 0,
       driftWarned: false,
@@ -1615,6 +1622,7 @@
           renderSubsPanel(data);
         }
         if (data.pending) { pollSubs(player, attempt + 1); }
+        else if (player.subsSearch) { reportSearch(player); }
         else if (!data.tracks.length) { toast('No subtitles found for this title.'); }
       }).catch(function () { pollSubs(player, attempt + 1); });
     }, 2000);
@@ -1826,10 +1834,31 @@
     draw();
   }
 
+  /* A search that came back with nothing new has to say so. Counting tracks
+   * before and after is the only way to tell: a title that already had a
+   * subtitle still has one when the chosen source draws a blank, and
+   * without this the panel simply sat there looking unchanged. */
+  function reportSearch(player) {
+    var search = player.subsSearch;
+    if (!search) { return; }
+    player.subsSearch = null;
+    var now = ((player.subsData && player.subsData.tracks) || []).length;
+    if (now > search.before) { return; }
+    toast(search.provider
+      ? search.provider + ' had no ' + search.language
+        + ' subtitles for this episode.'
+      : 'No ' + search.language + ' subtitles found for this episode.', 5000);
+  }
+
   function runSubsSearch(data) {
     var player = state.player;
     var body = { vid: player.vid, language: player.subsLanguage };
     if (player.subsProvider) { body.providers = [player.subsProvider]; }
+    player.subsSearch = {
+      before: ((player.subsData && player.subsData.tracks) || data.tracks || []).length,
+      provider: player.subsProvider || '',
+      language: body.language
+    };
 
     var waiting = {
       tracks: (player.subsData && player.subsData.tracks) || data.tracks || [],
@@ -1848,12 +1877,12 @@
           renderSubsPanel(result);
         }
         if (result.pending) { pollSubs(player, 0); }
-        else if (!result.tracks.length) {
-          toast('Nothing found for ' + body.language
-            + (player.subsProvider ? ' on ' + player.subsProvider : '') + '.', 5000);
-        }
+        else { reportSearch(player); }
       })
-      .catch(function (err) { toast('Could not search: ' + err.message); });
+      .catch(function (err) {
+        player.subsSearch = null;
+        toast('Could not search: ' + err.message);
+      });
   }
 
   /* The id of the subtitle track currently showing, or '' for none. */

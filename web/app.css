@@ -97,7 +97,7 @@ button:focus,
   gap: 0.6rem;
 }
 #brand h1 {
-  font-size: 1.15rem;
+  font-size: 1.42rem;
   margin: 0;
   font-weight: 700;
   letter-spacing: -0.015em;
@@ -105,8 +105,8 @@ button:focus,
   white-space: nowrap;
 }
 #mark {
-  width: 1.9rem;
-  height: 1.9rem;
+  width: 2.3rem;
+  height: 2.3rem;
   display: block;
   flex: 0 0 auto;
 }
@@ -214,6 +214,14 @@ button:focus,
   line-height: 0.95;
   letter-spacing: -0.035em;
   text-wrap: balance;
+}
+/* Small, quiet, and above the title: enough to say what the billboard is
+   without competing with it. */
+.hero-lead {
+  color: var(--lamp);
+  font-size: 0.92rem;
+  font-weight: 650;
+  margin-bottom: 0.55rem;
 }
 .hero-where { color: var(--dim); font-size: 1rem; margin-bottom: 0.2rem; }
 .hero-ep { font-size: 1.15rem; font-weight: 600; margin-bottom: 1rem; }
