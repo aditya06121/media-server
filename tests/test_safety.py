@@ -18,7 +18,7 @@ from stream_server.pipeline import (FILE_DONE, FILE_FAILED, FILE_FLAGGED,
                                     FILE_PENDING, GROUP_ACTIVE, GROUP_CLEANED,
                                     GROUP_RETAINED, Pipeline, safe_component)
 
-from .fixtures import HAVE_FFMPEG, FakeQbt, generate_video, torrent, write_config
+from .fixtures import HAVE_FFMPEG, FakeQbt, generate_video, torrent, write_config, settled_videos
 
 
 class PipelineCase(unittest.TestCase):
@@ -38,6 +38,13 @@ class PipelineCase(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
+    # These tests are about what happens when a file IS rewritten - the
+    # verification, the deletion, the group rules.  A file whose audio already
+    # plays is moved instead of rewritten and never reaches any of it, so the
+    # fixtures here carry audio that has to be converted.  Tests about the
+    # move path ask for AAC explicitly.
+    default_acodec = "ac3"
+
     def make_torrent(self, name, files, progress=1.0):
         """files: list of (relative name, generate_video kwargs)."""
         content = self.cfg.download_root / name
@@ -45,6 +52,8 @@ class PipelineCase(unittest.TestCase):
         made = []
         for rel, kwargs in files:
             path = content / rel
+            kwargs = dict(kwargs)
+            kwargs.setdefault("acodec", self.default_acodec)
             generate_video(path, **kwargs)
             made.append(path)
         self.client.torrent_list.append(torrent(name, content, progress=progress))
@@ -94,7 +103,7 @@ class TestHappyPath(PipelineCase):
         ])
         self.pipeline._discover()
         self.drain()
-        outputs = list(self.cfg.library_root.rglob("*.mp4"))
+        outputs = settled_videos(self.cfg.library_root)
         self.assertEqual(len(outputs), 1)
         self.assertIn("S03E01", outputs[0].name)
         self.assertIn("The Bear", str(outputs[0]))
@@ -132,7 +141,7 @@ class TestDryRun(PipelineCase):
         self.make_torrent("Pack", [("Show.S01E01.mkv", {"seconds": 2})])
         self.pipeline._discover()
         self.drain()
-        self.assertEqual(len(list(self.cfg.library_root.rglob("*.mp4"))), 1)
+        self.assertEqual(len(settled_videos(self.cfg.library_root)), 1)
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")
@@ -189,7 +198,7 @@ class TestFailureIsolation(PipelineCase):
         self.pipeline._process_file(*job)
 
         # Something else removed the output between verify and cleanup.
-        for output in self.cfg.library_root.rglob("*.mp4"):
+        for output in settled_videos(self.cfg.library_root):
             output.unlink()
 
         self.pipeline._review_groups()
@@ -235,7 +244,7 @@ class TestIncompleteFiles(PipelineCase):
         entry = self.group()["files"][str(made[0])]
         self.assertEqual(entry["status"], FILE_PENDING,
                          "a file that is still settling must stay pending")
-        self.assertEqual(list(self.cfg.library_root.rglob("*.mp4")), [])
+        self.assertEqual(settled_videos(self.cfg.library_root), [])
 
     def test_qbittorrent_part_files_are_ignored(self):
         content = self.cfg.download_root / "Pack"
@@ -260,7 +269,7 @@ class TestDiskSpace(PipelineCase):
         self.assertIn("not enough space", entry["reason"])
         self.assertEqual(self.client.deleted, [])
         self.assertTrue(made[0].is_file())
-        self.assertEqual(list(self.cfg.library_root.rglob("*.mp4")), [])
+        self.assertEqual(settled_videos(self.cfg.library_root), [])
 
     def test_space_check_arithmetic(self):
         class Cfg:
@@ -310,7 +319,7 @@ class TestFlaggedCodecs(PipelineCase):
         ])
         self.pipeline._discover()
         self.drain()
-        output = next(self.cfg.library_root.rglob("*.mp4"))
+        output = settled_videos(self.cfg.library_root)[0]
         proc = media.run([
             self.cfg.ffprobe, "-v", "error", "-select_streams", "v:0",
             "-show_entries", "stream=codec_tag_string", "-of", "csv=p=0",
@@ -327,7 +336,7 @@ class TestOrphans(PipelineCase):
 
     def test_orphan_is_processed_but_the_original_is_kept(self):
         path = self.cfg.download_root / "Loose.Movie.2021.1080p.WEBRip.mkv"
-        generate_video(path, seconds=2)
+        generate_video(path, seconds=2, acodec=self.default_acodec)
         self.pipeline._discover()
         self.drain()
 
@@ -336,12 +345,12 @@ class TestOrphans(PipelineCase):
         group = self.group()
         self.assertEqual(group["state"], GROUP_RETAINED)
         self.assertEqual(group["note"], "orphan retention")
-        self.assertEqual(len(list(self.cfg.library_root.rglob("*.mp4"))), 1)
+        self.assertEqual(len(settled_videos(self.cfg.library_root)), 1)
 
     def test_file_owned_by_an_incomplete_torrent_is_not_an_orphan(self):
         content = self.cfg.download_root / "Busy"
         content.mkdir(parents=True)
-        generate_video(content / "Show.S01E01.mkv", seconds=2)
+        generate_video(content / "Show.S01E01.mkv", seconds=2, acodec=self.default_acodec)
         self.client.torrent_list.append(torrent("Busy", content, progress=0.4))
         self.pipeline._discover()
         self.assertEqual(self.pipeline.state.snapshot()["groups"], {})
@@ -353,7 +362,7 @@ class TestOrphanDeletionEnabled(PipelineCase):
 
     def test_orphan_is_deleted_when_explicitly_enabled(self):
         path = self.cfg.download_root / "Loose.Movie.2021.1080p.WEBRip.mkv"
-        generate_video(path, seconds=2)
+        generate_video(path, seconds=2, acodec=self.default_acodec)
         self.pipeline._discover()
         self.drain()
 
@@ -434,7 +443,7 @@ class TestNoDuplicateListings(PipelineCase):
     def test_unprocessed_source_is_still_listed(self):
         """A file waiting to be processed must remain visible and playable."""
         path = self.cfg.download_root / "Waiting.S01E01.1080p.WEB-DL.mkv"
-        generate_video(path, seconds=2)
+        generate_video(path, seconds=2, acodec=self.default_acodec)
         self.lib.scan(resolve_online=False)
         tree = self.lib.tree()
         self.assertEqual(tree["counts"]["series"], 1)
@@ -700,7 +709,7 @@ class TestOriginalDeletedByHand(PipelineCase):
 
     def _orphan(self, name):
         path = self.cfg.download_root / name
-        generate_video(path, seconds=1)
+        generate_video(path, seconds=1, acodec=self.default_acodec)
         self.pipeline._discover()
         for _ in range(5):
             job = self.pipeline._next_pending()
@@ -806,7 +815,7 @@ class TestWorkIsNotRepeated(PipelineCase):
         self.client.torrent_list.clear()
 
         # Re-download: same name, different content.
-        generate_video(made[0], seconds=2)
+        generate_video(made[0], seconds=2, acodec=self.default_acodec)
         self.pipeline._discover()
         self.assertIsNotNone(self.pipeline._next_pending(),
                              "a re-downloaded file must be converted again")
@@ -904,7 +913,7 @@ class TestOlderCopyIsRetired(PipelineCase):
 
     def _process(self, name):
         path = self.cfg.download_root / name
-        generate_video(path, seconds=1)
+        generate_video(path, seconds=1, acodec=self.default_acodec)
         self.pipeline._discover()
         for _ in range(5):
             job = self.pipeline._next_pending()
@@ -914,7 +923,7 @@ class TestOlderCopyIsRetired(PipelineCase):
         return path
 
     def _outputs(self):
-        return sorted(p.name for p in self.cfg.library_root.rglob("*.mp4"))
+        return sorted(p.name for p in settled_videos(self.cfg.library_root))
 
     def test_the_second_rip_replaces_the_first(self):
         self._process("Show.S01E01.DVDRip.mkv")
@@ -950,7 +959,7 @@ class TestOlderCopyIsRetired(PipelineCase):
         """
         self._process("Show.S01E01.DVDRip.mkv")
         new_source = self.cfg.download_root / "Show.S01E01.Pilot.1080p.WEB-DL.mkv"
-        generate_video(new_source, seconds=1)
+        generate_video(new_source, seconds=1, acodec=self.default_acodec)
         self.pipeline._discover()
         job = self.pipeline._next_pending()
         self.pipeline._process_file(*job)
@@ -1065,8 +1074,8 @@ class TestSpaceDoesNotBlockTheQueue(PipelineCase):
     def test_a_blocked_file_is_stood_down_and_the_queue_moves_on(self):
         first = self.cfg.download_root / "Show.S01E01.WEB-DL.mkv"
         second = self.cfg.download_root / "Show.S01E02.WEB-DL.mkv"
-        generate_video(first, seconds=1)
-        generate_video(second, seconds=1)
+        generate_video(first, seconds=1, acodec=self.default_acodec)
+        generate_video(second, seconds=1, acodec=self.default_acodec)
         self.pipeline._discover()
 
         job = self.pipeline._next_pending()
@@ -1081,7 +1090,7 @@ class TestSpaceDoesNotBlockTheQueue(PipelineCase):
 
     def test_it_is_still_pending_not_failed(self):
         path = self.cfg.download_root / "Show.S01E03.WEB-DL.mkv"
-        generate_video(path, seconds=1)
+        generate_video(path, seconds=1, acodec=self.default_acodec)
         self.pipeline._discover()
         job = self.pipeline._next_pending()
         self.pipeline._process_file(*job)
@@ -1107,7 +1116,7 @@ class TestVanishedButConverted(PipelineCase):
 
     def test_it_counts_as_done_not_failed(self):
         path = self.cfg.download_root / "Show.S01E01.WEB-DL.mkv"
-        generate_video(path, seconds=1)
+        generate_video(path, seconds=1, acodec=self.default_acodec)
         self.pipeline._discover()
         job = self.pipeline._next_pending()
         self.pipeline._process_file(*job)
@@ -1140,3 +1149,89 @@ class TestVanishedButConverted(PipelineCase):
         with self.pipeline.state.mutate() as data:
             entry = data["groups"]["orphan:ghost"]["files"][path]
         self.assertEqual(entry["status"], "failed")
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")
+class TestOnlyAudioForcesARewrite(PipelineCase):
+    """The video stream is never re-encoded and browsers demux Matroska, so
+    the container alone is no reason to write a new file.  Audio a browser
+    cannot decode is the only reason left."""
+
+    overrides = {"processing": {"dry_run": "false", "delete_orphans": "true"}}
+
+    def test_playable_audio_means_the_file_is_moved_not_rewritten(self):
+        _, made = self.make_torrent("Pack", [
+            ("Show.S01E01.mkv", {"seconds": 1, "acodec": "aac"}),
+        ])
+        before = made[0].read_bytes()
+        self.pipeline._discover()
+        self.drain()
+
+        outputs = settled_videos(self.cfg.library_root)
+        self.assertEqual(len(outputs), 1, outputs)
+        self.assertEqual(outputs[0].suffix, ".mkv",
+                         "a file that plays was rewritten as MP4 anyway")
+        self.assertEqual(outputs[0].read_bytes(), before,
+                         "the bytes changed, so it was rebuilt not moved")
+        self.assertFalse(made[0].exists(), "two copies are left on disk")
+
+    def test_undecodable_audio_is_still_converted(self):
+        _, made = self.make_torrent("Pack", [
+            ("Show.S01E01.mkv", {"seconds": 1, "acodec": "ac3"}),
+        ])
+        self.pipeline._discover()
+        self.drain()
+
+        outputs = settled_videos(self.cfg.library_root)
+        self.assertEqual(len(outputs), 1, outputs)
+        self.assertEqual(outputs[0].suffix, ".mp4",
+                         "audio a browser cannot decode was left alone")
+        # A torrent's originals go when qBittorrent drops the torrent, so
+        # what is checked here is the request, not the directory.
+        self.assertEqual([flag for _, flag in self.client.deleted], [True],
+                         "the originals were never asked to be removed")
+
+    def test_a_mixed_torrent_settles_every_file_exactly_once(self):
+        _, made = self.make_torrent("Pack", [
+            ("Show.S01E01.mkv", {"seconds": 1, "acodec": "aac"}),
+            ("Show.S01E02.mkv", {"seconds": 1, "acodec": "ac3"}),
+        ])
+        self.pipeline._discover()
+        self.drain()
+
+        outputs = settled_videos(self.cfg.library_root)
+        self.assertEqual(len(outputs), 2, outputs)
+        self.assertEqual(sorted(p.suffix for p in outputs), [".mkv", ".mp4"])
+        # The moved one really is gone from the download folder; the rewritten
+        # one goes with the torrent, which the group must still ask for - a
+        # mixed group used to give up and keep everything.
+        self.assertFalse(made[0].exists(), "the moved file left a duplicate")
+        self.assertEqual([flag for _, flag in self.client.deleted], [True],
+                         "a mixed group kept its originals")
+        self.assertEqual(self.group()["state"], GROUP_CLEANED)
+
+    def test_a_moved_file_does_not_wait_for_room_to_copy_itself(self):
+        """The whole point.  A rewrite needs space for both copies at once,
+        which is what stranded a film on a full disk; a rename needs none.
+        """
+        self.cfg.min_free_bytes = 1 << 62      # nothing would ever fit
+        _, made = self.make_torrent("Pack", [
+            ("Show.S01E01.mkv", {"seconds": 1, "acodec": "aac"}),
+        ])
+        self.pipeline._discover()
+        self.drain()
+
+        self.assertEqual(len(settled_videos(self.cfg.library_root)), 1,
+                         "a move was held back by a disk-space check")
+        self.assertIsNone(self.pipeline.last_error)
+
+    def test_a_rewrite_still_waits_for_room(self):
+        self.cfg.min_free_bytes = 1 << 62
+        self.make_torrent("Pack", [
+            ("Show.S01E01.mkv", {"seconds": 1, "acodec": "ac3"}),
+        ])
+        self.pipeline._discover()
+        self.drain()
+
+        self.assertEqual(settled_videos(self.cfg.library_root), [])
+        self.assertIn("not enough space", self.pipeline.last_error or "")

@@ -173,11 +173,33 @@ def probe(path, ffprobe="ffprobe", timeout=120):
     return info
 
 
+# Audio a browser decodes by itself.  AC3, E-AC3, DTS and TrueHD are not
+# here: Chromium keeps them behind build flags Google does not ship, so they
+# arrive as a picture with no sound - which looks like a working file, and is
+# the one failure worth spending a rewrite to avoid.
+BROWSER_AUDIO_CODECS = frozenset({"aac", "mp3", "flac", "opus", "vorbis"})
+
+
 def audio_needs_conversion(stream):
-    """True unless the track is already stereo-or-mono AAC."""
+    """True unless a browser can decode this track as it stands.
+
+    Channel count is deliberately not part of this.  Chromium decodes
+    multichannel AAC and downmixes it to whatever the device has, so forcing
+    5.1 down to stereo meant rewriting entire files to no end.
+    """
     if stream is None:
         return False
-    return not (stream.codec == "aac" and 0 < stream.channels <= 2)
+    return stream.codec not in BROWSER_AUDIO_CODECS
+
+
+def needs_conversion(info):
+    """Whether this file has to be rewritten at all.
+
+    The video stream is never re-encoded, so the container alone is no
+    reason to write a new file: browsers demux Matroska perfectly well.  The
+    only thing that forces the work is audio they cannot decode.
+    """
+    return any(audio_needs_conversion(stream) for stream in info.audio)
 
 
 def build_remux_command(src, dst, info, cfg):

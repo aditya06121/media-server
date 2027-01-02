@@ -16,7 +16,7 @@ from stream_server.library import Library
 from stream_server.pipeline import (FILE_DONE, GROUP_CLEANED, Pipeline,
                                     safe_component)
 
-from .fixtures import HAVE_FFMPEG, FakeQbt, generate_video, torrent, write_config
+from .fixtures import HAVE_FFMPEG, FakeQbt, generate_video, torrent, write_config, settled_videos
 
 
 def single_root_config(root):
@@ -98,7 +98,7 @@ class TestNoReprocessingLoop(unittest.TestCase):
 
         self.pipeline._discover()
         self._drain()
-        outputs = sorted(p for p in self.cfg.download_root.rglob("*.mp4"))
+        outputs = settled_videos(self.cfg.download_root)
         self.assertEqual(len(outputs), 1, outputs)
 
         # A second sweep must find nothing to do, however many times it runs.
@@ -106,7 +106,7 @@ class TestNoReprocessingLoop(unittest.TestCase):
             self.pipeline._discover()
             self.assertIsNone(self.pipeline._next_pending(),
                               "the pipeline queued its own output")
-        self.assertEqual(sorted(self.cfg.download_root.rglob("*.mp4")), outputs)
+        self.assertEqual(settled_videos(self.cfg.download_root), outputs)
 
     def test_produced_files_are_marked(self):
         generate_video(self.cfg.download_root / "Show.S02E01.mkv", seconds=1)
@@ -147,15 +147,38 @@ class TestNeverDeletesItsOwnOutput(unittest.TestCase):
             self.pipeline._process_file(*job)
         self.pipeline._review_groups()
 
-    def test_the_converted_file_survives_cleanup(self):
-        generate_video(self.cfg.download_root / "Show.S01E01.mkv", seconds=1)
+    def test_the_settled_file_survives_cleanup(self):
+        """One video, under its library name, and cleanup did not eat it.
+
+        The file is checked by where it ended up rather than by extension:
+        audio that already plays is moved rather than rewritten, so the one
+        surviving copy keeps the container it arrived in.
+        """
+        source = self.cfg.download_root / "Show.S01E01.mkv"
+        generate_video(source, seconds=1)
         self.pipeline._discover()
         self._drain()
-        outputs = list(self.cfg.download_root.rglob("*.mp4"))
-        self.assertEqual(len(outputs), 1)
+        outputs = settled_videos(self.cfg.download_root)
+        self.assertEqual(len(outputs), 1, outputs)
         self.assertTrue(outputs[0].is_file(), "cleanup deleted the output")
-        self.assertEqual(list(self.cfg.download_root.rglob("*.mkv")), [],
-                         "the original was not cleaned up")
+        self.assertEqual(outputs[0].parent.name, "Season 01")
+        self.assertTrue(outputs[0].name.startswith("Show - S01E01"),
+                        outputs[0].name)
+        self.assertFalse(source.exists(),
+                         "the scene-named original is still sitting there")
+
+    def test_a_file_that_already_plays_is_moved_not_rewritten(self):
+        """The same bytes, in the right place: no rewrite happened at all."""
+        source = self.cfg.download_root / "Show.S01E02.mkv"
+        generate_video(source, seconds=1, acodec="aac")
+        before = source.read_bytes()
+        self.pipeline._discover()
+        self._drain()
+        outputs = settled_videos(self.cfg.download_root)
+        self.assertEqual(len(outputs), 1, outputs)
+        self.assertEqual(outputs[0].suffix, ".mkv", "it was rewritten anyway")
+        self.assertEqual(outputs[0].read_bytes(), before,
+                         "the file was not moved but rebuilt")
 
     def test_a_file_already_at_its_destination_is_left_alone(self):
         """Its own output path is itself; remuxing would overwrite it and

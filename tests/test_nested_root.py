@@ -16,7 +16,7 @@ from pathlib import Path
 from stream_server.library import Library
 from stream_server.pipeline import Pipeline
 
-from .fixtures import HAVE_FFMPEG, FakeQbt, generate_video, torrent, write_config
+from .fixtures import HAVE_FFMPEG, FakeQbt, generate_video, torrent, write_config, settled_videos
 
 
 def nested_config(root):
@@ -107,7 +107,7 @@ class TestProcessingIntoTheNestedFolder(unittest.TestCase):
         generate_video(self.cfg.download_root / "Show.S01E01.mkv", seconds=1)
         self.pipeline._discover()
         self._drain()
-        produced = list(self.cfg.library_root.rglob("*.mp4"))
+        produced = settled_videos(self.cfg.library_root)
         self.assertEqual(len(produced), 1, produced)
         self.assertIn("processed", produced[0].parts)
 
@@ -116,17 +116,17 @@ class TestProcessingIntoTheNestedFolder(unittest.TestCase):
         self.pipeline._discover()
         self._drain()
         self.assertEqual(list(self.cfg.download_root.glob("*.mkv")), [])
-        self.assertEqual(len(list(self.cfg.library_root.rglob("*.mp4"))), 1)
+        self.assertEqual(len(settled_videos(self.cfg.library_root)), 1)
 
     def test_the_output_is_never_queued_as_new_work(self):
         generate_video(self.cfg.download_root / "Show.S01E03.mkv", seconds=1)
         self.pipeline._discover()
         self._drain()
-        before = sorted(self.cfg.library_root.rglob("*.mp4"))
+        before = settled_videos(self.cfg.library_root)
         for _ in range(3):
             self.pipeline._discover()
             self.assertIsNone(self.pipeline._next_pending())
-        self.assertEqual(sorted(self.cfg.library_root.rglob("*.mp4")), before)
+        self.assertEqual(settled_videos(self.cfg.library_root), before)
 
     def test_a_torrent_is_cleaned_up_normally(self):
         content = self.cfg.download_root / "Show.S02.1080p-GRP"
@@ -135,7 +135,7 @@ class TestProcessingIntoTheNestedFolder(unittest.TestCase):
         self.pipeline._discover()
         self._drain()
         self.assertEqual(len(self.client.deleted), 1)
-        self.assertEqual(len(list(self.cfg.library_root.rglob("*.mp4"))), 1)
+        self.assertEqual(len(settled_videos(self.cfg.library_root)), 1)
 
     def test_no_file_is_ever_its_own_destination(self):
         """The reason this layout needs none of the same-folder special cases."""

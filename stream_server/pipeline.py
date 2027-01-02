@@ -11,9 +11,11 @@ Deletion safety, in order:
   * Files that no torrent owns are never deleted unless delete_orphans is on.
 """
 
+import errno
 import logging
 import os
 import queue
+import shutil
 import re
 import threading
 import time
@@ -473,8 +475,12 @@ class Pipeline(threading.Thread):
             entry["updated"] = time.time()
 
     # -- processing -----------------------------------------------------------
-    def _dest_for(self, source, record):
-        """Where a processed file belongs inside the library."""
+    def _dest_for(self, source, record, suffix=".mp4"):
+        """Where a settled file belongs inside the library.
+
+        The suffix is the caller's because a file that is not being rewritten
+        keeps its own container: there is nothing to convert it to.
+        """
         kind = record.get("kind")
         title = safe_component(
             record.get("canonical_title") or record.get("series_title")
@@ -489,13 +495,14 @@ class Pipeline(threading.Thread):
             stem = f"{title} - {tag}"
             if episode_title:
                 stem += f" - {safe_component(episode_title)}"
-            return self.cfg.library_root / title / f"Season {season:02d}" / f"{safe_component(stem)}.mp4"
+            return self.cfg.library_root / title / f"Season {season:02d}" / f"{safe_component(stem)}{suffix}"
         if kind == "movie":
             year = record.get("year")
             folder = f"{title} ({year})" if year else title
             folder = safe_component(folder)
-            return self.cfg.library_root / folder / f"{folder}.mp4"
-        return self.cfg.library_root / "_unsorted" / f"{safe_component(Path(source).stem)}.mp4"
+            return self.cfg.library_root / folder / f"{folder}{suffix}"
+        return (self.cfg.library_root / "_unsorted"
+                / f"{safe_component(Path(source).stem)}{suffix}")
 
     def _process_file(self, group_id, source_path):
         source = Path(source_path)
@@ -543,7 +550,14 @@ class Pipeline(threading.Thread):
         # Index it so we know what to call the output.
         vid = self._index_source(source)
         record = self.lib.get(vid) or {}
-        dest = self._dest_for(source, record)
+        # The video stream is never re-encoded, and browsers demux Matroska
+        # quite happily, so the container on its own is no reason to rewrite
+        # anything.  Audio they cannot decode is the only reason left - and
+        # that decision also settles the name, because a file that is not
+        # being rewritten keeps the container it arrived in.
+        convert = media.needs_conversion(info)
+        dest = self._dest_for(source, record,
+                              ".mp4" if convert else source.suffix.lower())
 
         # 2. Subtitles first.  Nothing is ever deleted while it holds the only
         #    copy of its subtitles.
@@ -590,6 +604,51 @@ class Pipeline(threading.Thread):
                            reason="already in place")
             self._record_done(source_path, source_path)
             log.info("%s is already where it belongs; left alone", source.name)
+            return
+
+        # 2c. Nothing here needs rewriting, so move it instead of writing it
+        #     again.  A rename on one filesystem is instant and costs no
+        #     space, where the rewrite it replaces read and wrote the whole
+        #     file and needed room for both copies at once.  The file still
+        #     lands in the library under its proper name, which is what makes
+        #     it playable and keeps there being exactly one copy.
+        if not convert:
+            flagged = (info.video_codec or "").lower() in cfg.flag_codecs
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.replace(source, dest)
+            except OSError as exc:
+                if exc.errno != errno.EXDEV:
+                    log.error("could not move %s into place: %s", source.name, exc)
+                    self._set_file(group_id, source_path, status=FILE_FAILED,
+                                   reason=f"move failed: {exc}")
+                    self.lib.put(vid, status=STATUS_FAILED, error=str(exc)[:300])
+                    return
+                # Different filesystems: there is no rename to be had, so it
+                # is a copy after all.  Rare, and worth saying out loud.
+                log.info("%s crosses a filesystem boundary; copying instead",
+                         source.name)
+                try:
+                    shutil.move(str(source), str(dest))
+                except (OSError, shutil.Error) as move_exc:
+                    log.error("could not move %s into place: %s",
+                              source.name, move_exc)
+                    self._set_file(group_id, source_path, status=FILE_FAILED,
+                                   reason=f"move failed: {move_exc}")
+                    self.lib.put(vid, status=STATUS_FAILED,
+                                 error=str(move_exc)[:300])
+                    return
+            log.info("%s needs no conversion; moved to %s", source.name, dest.name)
+
+            out_vid = self._index_output(dest, record, tracks, flagged)
+            self._retire_superseded(out_vid, dest)
+            self._set_file(group_id, source_path,
+                           status=FILE_FLAGGED if flagged else FILE_DONE,
+                           output=str(dest), out_vid=out_vid, reason="",
+                           blocked_until=0)
+            self.lib.put(vid, status=STATUS_MAY_NOT_PLAY if flagged else STATUS_READY,
+                         replaced_by=out_vid)
+            self._record_done(source_path, str(dest))
             return
 
         # 3. Disk space.

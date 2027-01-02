@@ -2,7 +2,7 @@
 
 A small, self-hosted media server for your own video files. Python standard
 library only: no database, no Docker, no Node, no build step. It watches
-qBittorrent for finished downloads, remuxes them to MP4 without ever
+qBittorrent for finished downloads, files them into a library without ever
 re-encoding the video, and serves them to a browser — including the Silk
 browser on a Fire TV Stick, driven entirely by the remote.
 
@@ -62,9 +62,13 @@ job runs at a time at the lowest CPU and IO priority, and video is sent with
   converted again. Behind a confirmation dialog that focuses Cancel first and
   traps the remote inside itself, because it cannot be undone.
 - **Status per title** — processing, ready, may not play, failed.
-- **Processing** — polls qBittorrent every 30 s, remuxes to MP4 with
-  `+faststart`, verifies with ffprobe, and only then removes the torrent and
-  its data.
+- **Processing** — polls qBittorrent every 30 s and files each download into
+  the library. Most files are simply moved: the video stream is never
+  re-encoded and browsers demux Matroska happily, so the container on its own
+  is no reason to rewrite 2 GB. A file is rewritten only when its audio will
+  not decode in a browser (AC3, E-AC3, DTS, TrueHD), and then the video is
+  still copied. A rewrite is verified with ffprobe before the torrent and its
+  data are removed.
 
 ---
 
@@ -369,9 +373,19 @@ Gates before any work starts:
 - free space > `source size × 1.15 + 512 MiB`
 
 Then: **subtitles are saved first**, so a source file is never removed while it
-holds the only copy of its subtitles. The remux copies the video stream
-(`-c:v copy`, always), keeps AAC stereo audio as-is or converts to stereo AAC,
-and writes MP4 with `+faststart`. HEVC is tagged `hvc1` rather than ffmpeg's
+holds the only copy of its subtitles.
+
+What happens next depends on the audio, and only on the audio. The video
+stream is never re-encoded in either case, and a browser will demux Matroska
+as readily as MP4, so the container alone earns no rewrite:
+
+| Audio | What happens | Cost |
+|---|---|---|
+| AAC, MP3, FLAC, Opus, Vorbis | moved into the library under its proper name, container and all | a rename: no CPU, no extra space |
+| AC3, E-AC3, DTS, TrueHD, anything else | rewritten to MP4 — video copied, audio converted to stereo AAC | reads and writes the whole file, and needs room for both copies at once |
+
+The rewrite path copies the video stream (`-c:v copy`, always) and writes MP4
+with `+faststart`. HEVC is tagged `hvc1` rather than ffmpeg's
 default `hev1`, which many players refuse even when the hardware decodes HEVC
 perfectly well.
 
@@ -380,8 +394,8 @@ present if the source had one, duration within 1% — and the outputs are
 re-checked for existence at cleanup time. **One failure anywhere in a torrent
 means nothing in that torrent is deleted.**
 
-Files in the download root that no torrent accounts for are remuxed into the
-library, but their originals are kept unless you set
+Files in the download root that no torrent accounts for are filed into the
+library too, but their originals are kept unless you set
 `delete_orphans = true`. Those are the files most likely to be something you
 put there yourself.
 

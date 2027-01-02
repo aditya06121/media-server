@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 
 from stream_server.config import DEFAULTS, Config
+from stream_server.parse import VIDEO_EXTS
 
 FFMPEG = shutil.which("ffmpeg")
 FFPROBE = shutil.which("ffprobe")
@@ -43,6 +44,18 @@ def write_config(root, **overrides):
     cfg = Config(path)
     cfg.ensure_dirs()
     return cfg
+
+
+def settled_videos(root):
+    """Every video the pipeline has settled under `root`.
+
+    Not just *.mp4 any more: a file whose audio already plays in a browser is
+    moved into the library rather than rewritten, so it keeps the container it
+    arrived in.  Tests that care about "what came out" have to ask the same
+    question the library asks.
+    """
+    return sorted(path for path in Path(root).rglob("*")
+                  if path.is_file() and path.suffix.lower() in VIDEO_EXTS)
 
 
 def generate_video(path, seconds=2, vcodec="libx264", acodec="aac",
