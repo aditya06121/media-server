@@ -289,11 +289,15 @@ class TestDiskSpace(PipelineCase):
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")
 class TestFlaggedCodecs(PipelineCase):
-    """HEVC is remuxed, flagged, and cleaned up like anything else."""
+    """A flagged codec is rewritten, labelled, and cleaned up like anything
+    else.  The list is named here rather than taken from the defaults: this
+    is about what flagging does, not about which codecs are on the list, and
+    HEVC came off it once Chromium started playing it."""
 
-    overrides = {"processing": {"dry_run": "false"}}
+    overrides = {"processing": {"dry_run": "false",
+                                "flag_codecs": "hevc, av1, vc1"}}
 
-    def test_hevc_is_remuxed_flagged_and_still_cleaned_up(self):
+    def test_a_flagged_codec_is_rewritten_labelled_and_still_cleaned_up(self):
         content, made = self.make_torrent("HEVC.Pack", [
             ("Show.S01E01.1080p.HEVC.mkv", {"seconds": 2, "vcodec": "libx265"}),
         ])
@@ -328,6 +332,19 @@ class TestFlaggedCodecs(PipelineCase):
         tag = proc.stdout.decode().strip()
         self.assertEqual(tag, "hvc1",
                          "hev1 is refused by players that can decode HEVC fine")
+
+    def test_hevc_is_not_flagged_by_default(self):
+        """Chromium has played HEVC in <video> since M107 wherever the
+        platform decodes it, and the Fire TV this runs on decodes it in
+        hardware.  Labelling it "may not play" was telling people their
+        working file was broken."""
+        plain = write_config(Path(tempfile.mkdtemp(prefix="ss-flags-")))
+        self.addCleanup(shutil.rmtree, plain.state_dir.parent, True)
+        self.assertNotIn("hevc", plain.flag_codecs)
+        self.assertNotIn("vp9", plain.flag_codecs)
+        # Still flagged: these really do not decode anywhere that matters.
+        self.assertIn("mpeg4", plain.flag_codecs)
+        self.assertIn("wmv3", plain.flag_codecs)
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")

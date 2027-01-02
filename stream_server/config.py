@@ -41,7 +41,13 @@ DEFAULTS = {
         "min_video_bytes": str(50 * 1024 * 1024),
         "quiet_seconds": "120",
         "flag_codecs": (
-            "hevc, av1, vp9, vc1, "
+            # Not hevc: Chromium has played it in <video> since M107 wherever
+            # the platform decodes it, which covers Apple silicon and the Fire
+            # TV hardware this runs on.  Not vp9 either - it is Google's own
+            # codec and Chromium decodes it in software everywhere.  av1 stays
+            # for now: a stick without AV1 silicon would be decoding 1080p on
+            # the CPU, which is not playing so much as struggling.
+            "av1, vc1, "
             # MPEG-4 Part 2 (XviD/DivX) muxes into MP4 perfectly legally and
             # then decodes in no modern browser, so it has to be flagged or it
             # looks ready and silently fails.

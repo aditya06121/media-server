@@ -342,8 +342,39 @@ class Library:
                 data["items"].pop(vid, None)
             data["scanned"] = time.time()
         self.index.flush(force=True)
+        self._reconcile_flagged_codecs()
         self._sweep_subtitle_cache()
         return len(seen)
+
+    def _reconcile_flagged_codecs(self):
+        """Bring stored "may not play" labels into line with flag_codecs.
+
+        The label is stored on the record, and a file already in the library
+        never changes on disk, so nothing would ever re-derive it: a codec
+        added to the setting would never start flagging, and one removed
+        would never stop.  Taking a codec off the list has to be able to
+        clear the label it put there.
+
+        Only a settled status is touched.  Processing, queued, failed and
+        source all mean something the codec has no say in.
+        """
+        changed = []
+        with self.index.mutate() as data:
+            for vid, record in data["items"].items():
+                codec = (record.get("vcodec") or "").lower()
+                if not codec:
+                    continue
+                flagged = codec in self.cfg.flag_codecs
+                if bool(record.get("flagged_codec")) == flagged:
+                    continue
+                record["flagged_codec"] = flagged
+                if record.get("status") in (STATUS_READY, STATUS_MAY_NOT_PLAY):
+                    record["status"] = STATUS_MAY_NOT_PLAY if flagged else STATUS_READY
+                changed.append(record.get("filename") or vid)
+        if changed:
+            self.index.flush(force=True)
+            log.info("relabelled %d title(s) after a flag_codecs change: %s",
+                     len(changed), ", ".join(sorted(changed)[:5]))
 
     def _sweep_subtitle_cache(self):
         """Delete cached subtitles that no title in the index still lists.

@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 
 from stream_server.library import Library
+from stream_server.parse import PARSE_GENERATION
 
 from .fixtures import HAVE_FFMPEG, generate_video, write_config, write_srt
 
@@ -572,3 +573,61 @@ class ReparseCase(unittest.TestCase):
         self.lib.put(vid, record)
         self.lib.scan(resolve_online=False)
         self.assertEqual(self.lib.get(vid)["title"], "A Better Title From TMDB")
+
+
+class FlagCodecReconcileCase(unittest.TestCase):
+    """A label the setting put on a record has to come off when the setting
+    changes. A file in the library never changes on disk, so nothing else
+    would ever revisit it."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="ss-flags-"))
+        self.cfg = write_config(self.root)
+        self.lib = Library(self.cfg, resolver=None)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _title(self, name, codec, status):
+        """A record for a real file, under the id a scan would give it."""
+        path = self.cfg.library_root / f"{name}.mp4"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * 2048)
+        stat = path.stat()
+        vid = self.lib.vid_for(path)
+        with self.lib.index.mutate() as data:
+            data["items"][vid] = {
+                "vid": vid, "root": "library", "path": str(path),
+                "rel": path.name, "filename": path.name,
+                "size": stat.st_size, "mtime": int(stat.st_mtime),
+                "sig": f"{stat.st_size}:{int(stat.st_mtime)}",
+                "kind": "series", "series_title": "Show", "title": "Show",
+                "season": 1, "episode": 1, "parse_gen": PARSE_GENERATION,
+                "vcodec": codec, "status": status,
+                "flagged_codec": status == "may_not_play",
+            }
+        self.lib.index.flush(force=True)
+        return vid
+
+    def test_dropping_a_codec_clears_the_label(self):
+        vid = self._title("Show - S01E01", "hevc", "may_not_play")
+        self.cfg.flag_codecs = {"av1", "vc1"}
+        self.lib.scan(resolve_online=False)
+        record = self.lib.get(vid)
+        self.assertEqual(record["status"], "ready")
+        self.assertFalse(record["flagged_codec"])
+
+    def test_adding_a_codec_applies_the_label(self):
+        vid = self._title("Show - S01E02", "vp9", "ready")
+        self.cfg.flag_codecs = {"vp9"}
+        self.lib.scan(resolve_online=False)
+        record = self.lib.get(vid)
+        self.assertEqual(record["status"], "may_not_play")
+        self.assertTrue(record["flagged_codec"])
+
+    def test_a_status_the_codec_has_no_say_in_is_left_alone(self):
+        """Failed means something went wrong, not that the codec is odd."""
+        vid = self._title("Show - S01E03", "hevc", "failed")
+        self.cfg.flag_codecs = {"av1"}
+        self.lib.scan(resolve_online=False)
+        self.assertEqual(self.lib.get(vid)["status"], "failed")
