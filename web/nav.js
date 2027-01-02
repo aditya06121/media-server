@@ -111,7 +111,8 @@
        * press. */
       var pad = 40;
       if (global.getComputedStyle) {
-        pad = parseFloat(global.getComputedStyle(rail).paddingLeft) || pad;
+        var inset = parseFloat(global.getComputedStyle(rail).paddingLeft);
+        if (!isNaN(inset)) { pad = inset; }
       }
       if (item.left < box.left + pad) {
         rail.scrollLeft -= (box.left + pad) - item.left;
@@ -129,9 +130,24 @@
     }
   }
 
+  /* How far apart two spans are on one axis: zero while they overlap.
+   * Comparing spans rather than centres is what lets a full-width row be
+   * "below" a narrow button sitting above it. Centres would put the middle of
+   * a 1700px episode row hundreds of pixels away from the season pill that
+   * launched the press, and a small, far-off button that happened to line up
+   * would win instead - which is how the whole episode list became
+   * unreachable by remote. */
+  function spanGap(aMin, aMax, bMin, bMax) {
+    if (aMax < bMin) { return bMin - aMax; }
+    if (bMax < aMin) { return aMin - bMax; }
+    return 0;
+  }
+
   /* Pick the nearest element strictly in `dir`.  Distance along the axis of
    * travel counts once; drift across it counts more, which is what makes grid
-   * movement feel predictable. */
+   * movement feel predictable.  Candidates that overlap the cursor are
+   * told apart by their leading edges instead, so a column of rows that all
+   * start at the same inset travels straight down however wide each row is. */
   function move(dir) {
     var items = candidates();
     if (!items.length) { return false; }
@@ -156,28 +172,32 @@
       var r = el.getBoundingClientRect();
       var cx = r.left + r.width / 2;
       var cy = r.top + r.height / 2;
-      var along, across;
+      var along, across, drift;
 
       if (dir === 'right') {
         if (r.left < from.right - slack) { continue; }
         along = r.left - from.right;
-        across = Math.abs(cy - fromY);
+        across = spanGap(from.top, from.bottom, r.top, r.bottom);
+        drift = across ? Math.abs(cy - fromY) : Math.abs(r.top - from.top);
       } else if (dir === 'left') {
         if (r.right > from.left + slack) { continue; }
         along = from.left - r.right;
-        across = Math.abs(cy - fromY);
+        across = spanGap(from.top, from.bottom, r.top, r.bottom);
+        drift = across ? Math.abs(cy - fromY) : Math.abs(r.top - from.top);
       } else if (dir === 'down') {
         if (r.top < from.bottom - slack) { continue; }
         along = r.top - from.bottom;
-        across = Math.abs(cx - fromX);
+        across = spanGap(from.left, from.right, r.left, r.right);
+        drift = across ? Math.abs(cx - fromX) : Math.abs(r.left - from.left);
       } else {
         if (r.bottom > from.top + slack) { continue; }
         along = from.top - r.bottom;
-        across = Math.abs(cx - fromX);
+        across = spanGap(from.left, from.right, r.left, r.right);
+        drift = across ? Math.abs(cx - fromX) : Math.abs(r.left - from.left);
       }
 
       if (along < 0) { along = 0; }
-      var score = along + across * 1.7;
+      var score = along + across * 1.7 + drift * 0.08;
       if (score < bestScore) { bestScore = score; best = el; }
     }
 
