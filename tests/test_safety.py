@@ -1235,3 +1235,27 @@ class TestOnlyAudioForcesARewrite(PipelineCase):
 
         self.assertEqual(settled_videos(self.cfg.library_root), [])
         self.assertIn("not enough space", self.pipeline.last_error or "")
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg is needed to generate test media")
+class TestMovingDoesNotUnlockTheTorrent(PipelineCase):
+    """A moved file has left the payload, so it neither needs deleting nor
+    stops the torrent going.  The case where something IS still in the
+    payload lives in test_single_root, where the layout allows it."""
+
+    overrides = {"processing": {"dry_run": "false", "delete_orphans": "true"}}
+
+    def test_a_torrent_whose_files_all_moved_is_still_removed(self):
+        """Nothing of ours is in the payload any more, so leaving the torrent
+        would strand it in qBittorrent pointing at files that have gone."""
+        self.make_torrent("Pack", [
+            ("Show.S01E01.mkv", {"seconds": 1, "acodec": "aac"}),
+            ("Show.S01E02.mkv", {"seconds": 1, "acodec": "aac"}),
+        ])
+        self.pipeline._discover()
+        self.drain()
+
+        self.assertEqual([flag for _, flag in self.client.deleted], [True],
+                         "the torrent was left behind")
+        self.assertEqual(self.group()["state"], GROUP_CLEANED)
+        self.assertEqual(len(settled_videos(self.cfg.library_root)), 2)

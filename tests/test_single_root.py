@@ -226,3 +226,29 @@ class TestNeverDeletesItsOwnOutput(unittest.TestCase):
         pipeline._review_groups()
         self.assertEqual(client.deleted, [], "removed a torrent holding the output")
         self.assertTrue((content / "Show - S01E01.mp4").is_file())
+
+    def test_a_moved_sibling_does_not_unpin_the_torrent(self):
+        """The combination that matters: one file moved out of the payload,
+        another still sitting in it as its own output.  Judging this by how
+        many files are left to delete says "nothing to delete, drop the
+        torrent" - and dropping it takes the payload, output included.
+        """
+        content = self.cfg.download_root / "Show" / "Season 01"
+        generate_video(content / "Show - S01E01.mp4", seconds=1, acodec="aac")
+        generate_video(content / "Show.S01E02.mkv", seconds=1, acodec="aac")
+        client = FakeQbt()
+        client.torrent_list.append(torrent("Show S01", content))
+        pipeline = Pipeline(self.cfg, self.lib, client)
+        pipeline._stop.set()
+        pipeline._discover()
+        for _ in range(12):
+            job = pipeline._next_pending()
+            if not job:
+                break
+            pipeline._process_file(*job)
+        pipeline._review_groups()
+
+        self.assertEqual(client.deleted, [],
+                         "a moved sibling let the torrent be removed")
+        self.assertTrue((content / "Show - S01E01.mp4").is_file(),
+                        "the in-place output was put at risk")

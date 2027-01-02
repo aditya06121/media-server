@@ -645,7 +645,7 @@ class Pipeline(threading.Thread):
             self._set_file(group_id, source_path,
                            status=FILE_FLAGGED if flagged else FILE_DONE,
                            output=str(dest), out_vid=out_vid, reason="",
-                           blocked_until=0)
+                           moved=True, blocked_until=0)
             self.lib.put(vid, status=STATUS_MAY_NOT_PLAY if flagged else STATUS_READY,
                          replaced_by=out_vid)
             self._record_done(source_path, str(dest))
@@ -921,17 +921,32 @@ class Pipeline(threading.Thread):
         # A file that was already at its destination is its own output.  It
         # must never reach the delete list, or cleanup would remove the
         # finished file and leave nothing behind.
+        # Which files are still part of the torrent's payload, as their own
+        # output?  That happens when finished files are written into the
+        # download folder.  Removing a torrent takes its whole payload with
+        # it, so one of these means the torrent must stay: deleting it would
+        # take the finished file too.  A file MOVED into the library is a
+        # different matter - it has left the payload, so it is neither at
+        # risk nor waiting to be deleted.
+        in_payload = {path for path, entry in files.items()
+                      if self._same_file(entry.get("output") or "\0", path)}
         deletable = [path for path, entry in files.items()
-                     if not self._same_file(entry.get("output") or "\0", path)]
-        if not deletable:
-            log.info("group %r needed no conversion; nothing to clean up", name)
-            self._mark_group(group_id, GROUP_CLEANED, note="already in place")
-            return
-        if kind == "torrent" and len(deletable) != len(files):
-            # Removing the torrent takes its whole payload with it, which would
-            # include the finished file sitting among the originals.
+                     if path not in in_payload and not entry.get("moved")]
+
+        if kind == "torrent" and in_payload:
             log.warning("group %r holds its own output; originals kept", name)
             self._mark_group(group_id, GROUP_RETAINED, note="output among originals")
+            return
+
+        if not deletable:
+            if kind == "torrent" and torrent_hash:
+                # Nothing of ours is left in the payload, but the torrent
+                # still has to go or qBittorrent keeps one whose files it can
+                # no longer find - and its leftovers stay on disk.
+                self._cleanup(group_id, kind, name, torrent_hash, [])
+                return
+            log.info("group %r needed no rewriting; nothing to clean up", name)
+            self._mark_group(group_id, GROUP_CLEANED, note="already in place")
             return
 
         self._cleanup(group_id, kind, name, torrent_hash, deletable)
@@ -1014,8 +1029,11 @@ class Pipeline(threading.Thread):
             detail += f"; {already} already gone"
         if failed:
             detail += f"; {failed} could not be deleted"
-        log.warning("deleted %d original(s), reclaimed %s for %r%s",
-                    removed, media.human_bytes(total), name, detail)
+        if paths:
+            log.warning("deleted %d original(s), reclaimed %s for %r%s",
+                        removed, media.human_bytes(total), name, detail)
+        else:
+            log.info("group %r is settled; no originals to delete", name)
         self._cleanup_empty_dirs(paths)
         self._mark_group(group_id, GROUP_CLEANED, note=f"{removed} file(s) deleted")
         self._prune_index(paths)
