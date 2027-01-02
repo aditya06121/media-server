@@ -517,3 +517,42 @@ class StaleSubtitleSweepCase(unittest.TestCase):
         self.lib.scan(resolve_online=False)
         for path in keepers:
             self.assertTrue(path.exists(), f"{path.name} should not be swept")
+
+
+class ReparseCase(unittest.TestCase):
+    """A file already in the index never changes on disk, so an improvement
+    to the filename rules has to be able to reach it anyway."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="ss-reparse-"))
+        self.cfg = write_config(self.root)
+        self.lib = Library(self.cfg, resolver=None)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _scan_one(self, name):
+        path = self.cfg.library_root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * 2048)
+        self.lib.scan(resolve_online=False)
+        return next(iter(self.lib.all_items()))
+
+    def test_a_title_from_an_older_parser_is_derived_again(self):
+        vid = self._scan_one("Film.2011.1080p.BluRay.x264.mkv")
+        record = dict(self.lib.get(vid))
+        record["title"] = "Stale Title From An Old Build"
+        record["parse_gen"] = 0
+        self.lib.put(vid, record)
+        self.lib.scan(resolve_online=False)
+        self.assertEqual(self.lib.get(vid)["title"], "Film")
+
+    def test_an_unchanged_file_is_not_reparsed_every_scan(self):
+        """Re-deriving on every scan would throw away what the container
+        tags and the online lookup filled in."""
+        vid = self._scan_one("Film.2011.1080p.BluRay.x264.mkv")
+        record = dict(self.lib.get(vid))
+        record["title"] = "A Better Title From TMDB"
+        self.lib.put(vid, record)
+        self.lib.scan(resolve_online=False)
+        self.assertEqual(self.lib.get(vid)["title"], "A Better Title From TMDB")

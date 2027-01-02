@@ -21,7 +21,8 @@ import time
 from pathlib import Path
 
 from . import parse
-from .parse import VIDEO_EXTS, normalize_key, parse_media_path
+from .parse import (PARSE_GENERATION, VIDEO_EXTS, normalize_key,
+                    parse_media_path)
 from .store import JsonStore
 
 log = logging.getLogger("library")
@@ -634,7 +635,11 @@ class Library:
         except OSError:
             return
         signature = f"{stat.st_size}:{int(stat.st_mtime)}"
-        unchanged = existing.get("sig") == signature and existing.get("title")
+        # An improvement to the filename rules has to reach files that are
+        # already indexed, and those never change on disk.
+        unchanged = (existing.get("sig") == signature
+                     and existing.get("title")
+                     and existing.get("parse_gen") == PARSE_GENERATION)
 
         record = dict(existing)
         record.update({
@@ -650,6 +655,7 @@ class Library:
 
         if not unchanged:
             record.update(self._derive_metadata(rel_parts, absolute))
+            record["parse_gen"] = PARSE_GENERATION
 
         probe = self.probe_cached(absolute) or {}
         if probe and "error" not in probe:

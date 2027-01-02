@@ -37,6 +37,12 @@ GENERIC_TITLES = {
 # Release metadata markers.  The earliest match that still leaves a non-empty
 # title becomes the cut point.
 # ---------------------------------------------------------------------------
+# Bumped whenever these rules change. A file already in the index is not
+# re-parsed while its size and mtime are the same, so without a stamp a fix
+# here would only ever reach files downloaded after it - and the library the
+# fix was written for would keep the old, wrong title forever.
+PARSE_GENERATION = 2
+
 _MARKER_GROUPS = [
     # resolution
     r"(?:240|360|480|540|576|720|1080|1440|2160|4320)[pi]",
